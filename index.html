@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>TenkaPlayer</title>
-<script src="tkspine.js?v=11"></script>
+<script src="tkspine.js?v=12"></script>
 <style>
   :root { --bg: #1b1d22; --panel: #24272e; --text: #e6e6e6; --muted: #9aa0aa; --accent: #e8a33d; }
   * { box-sizing: border-box; }
@@ -61,6 +61,9 @@
     font-size: 15px; line-height: 1.45; pointer-events: none; }
   #dialog .who { color: var(--accent); font-size: 12px; margin-bottom: 4px; }
   #lines .row button { flex: none; }
+  #lowtex { position: fixed; left: 50%; bottom: 26px; transform: translateX(-50%); z-index: 2; width: max-content;
+    max-width: calc(100% - 160px); color: var(--muted); font-size: 11px; line-height: 1.35; text-align: center; pointer-events: none; }
+  #gfx .hint { color: var(--muted); font-size: 11px; line-height: 1.35; }
 </style>
 </head>
 <body>
@@ -76,9 +79,16 @@
   <label>Language <select id="lang"><option value="en">English</option><option value="jp">日本語</option><option value="ko">한국어</option><option value="sc">简体中文</option><option value="tc">繁體中文</option></select>
     <span><input type="checkbox" id="voice" checked> Voice</span>
     <div id="lines"></div></label>
+  <div id="gfx" hidden>
+    <label>Graphics
+      <span class="hint">This device ran out of graphics memory before, so textures load at half size.</span>
+      <span><input type="checkbox" id="fullTex"> Use full-size textures anyway</span>
+      <span><input type="checkbox" id="preload" checked> Preload all outfits</span></label>
+  </div>
   <div id="msg"></div>
 </aside>
 <div id="stage"><div id="player"></div><canvas id="zones"></canvas><div id="rail"></div><div id="platform" hidden></div><button id="menu" title="Settings" aria-label="Settings" aria-expanded="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button><div id="dialog" hidden><div class="who"></div><div class="text"></div></div></div>
+<div id="lowtex" hidden>Using lower-resolution textures because of this device's graphics limits. You can change this in the menu.</div>
 <script>
 const $ = id => document.getElementById(id);
 // Where models/ and voices/ are served from (URL ending in /). Locally they sit in assets/
@@ -127,9 +137,22 @@ function stageModel(s) {
     pageQuery: ver,   // the atlas pages get the same version
   };
 }
-// Set once the browser has dropped a GL context in this visit (most likely GPU memory pressure): from
-// then on only the prefab on screen is kept, and the others load when picked, as before preloading.
-let lean = false;
+// Graphics settings, kept on this device. Textures are full size until the browser drops a GL context
+// (most likely GPU memory running out); from then on they load at half size (a quarter of the memory) on
+// this device, with a notice, and the menu offers full size anyway and turning preloading off.
+const store = {
+  get: k => { try { return localStorage.getItem('tenkaplayer.' + k); } catch (e) { return null; } },
+  set: (k, v) => { try { v == null ? localStorage.removeItem('tenkaplayer.' + k) : localStorage.setItem('tenkaplayer.' + k, v); } catch (e) {} },
+};
+const lowGraphics = () => store.get('lowTextures') === '1';
+const textureScale = () => lowGraphics() && store.get('fullTextures') !== '1' ? 0.5 : 1;
+const preloadOn = () => !(lowGraphics() && store.get('noPreload') === '1');
+function renderGraphics() {
+  $('gfx').hidden = !lowGraphics();
+  $('fullTex').checked = store.get('fullTextures') === '1';
+  $('preload').checked = preloadOn();
+  $('lowtex').hidden = textureScale() === 1;
+}
 const zoneCache = new Map();   // model base URL -> Promise of its tap zones
 function zonesFor(m) {
   if (!zoneCache.has(m.base)) zoneCache.set(m.base, fetch(m.base + '.touch.json' + m.ver).then(r => r.ok ? r.json() : []).catch(() => []));
@@ -146,7 +169,15 @@ function load() {
     defaultMix: 0.08,           // the game's SkeletonDataAsset defaultMix
     fitHeight: true,            // fill the screen height
     viewport: { padLeft: '3%', padRight: '3%', padTop: '3%', padBottom: '3%' },
-    contextLost: () => { lean = true; },   // the player drops the preloaded prefabs and recovers by itself
+    textureScale: textureScale(),
+    // The player drops the preloaded prefabs and recovers by itself; its textures come back at half size,
+    // also after a loss with full size forced.
+    contextLost: p => {
+      store.set('lowTextures', '1'); store.set('fullTextures', null);
+      p.textureScale = textureScale();
+      renderGraphics();
+    },
+    contextRestored: p => { if (p === player) preloadStages(p); },
   });
   player.userView = view;
   showStage();
@@ -161,21 +192,23 @@ function showStage() {
     stopReaction();
     zones = z;
     onShown(p);
-    if (lean) p.dropOthers(); else preloadStages(p);
+    if (preloadOn()) preloadStages(p); else p.dropOthers();
   }).catch(err => { if (p === player) $('msg').textContent = String(err && err.message || err); });
 }
 
 // Load the character's other prefabs (this platform's) in the background, one at a time.
 async function preloadStages(p) {
-  if (p.preloading || lean) return;
-  p.preloading = true;
+  if (p.preloading) { p.preloadAgain = true; return; }   // the running pass starts over when done
+  if (!preloadOn()) return;
+  p.preloading = true; p.preloadAgain = false;
   const nutaku = isNutaku(cur.stage);
   for (const s of index[cur.id].stages.filter(s => isNutaku(s) === nutaku)) {
-    if (p !== player || lean) break;
+    if (p !== player || !preloadOn()) break;
     const m = stageModel(s);
     try { await Promise.all([p.prepare(m), zonesFor(m)]); } catch (e) {}   // a failed one loads again when shown
   }
   p.preloading = false;
+  if (p.preloadAgain && p === player) preloadStages(p);
 }
 
 function onShown(p) {
@@ -828,6 +861,17 @@ fetch(ASSETS + 'models/index.json').then(r => r.json()).then(data => {
   cur.id = index[want] ? want : Object.keys(index)[0];
   fill();
   $('search').oninput = fill;
+  renderGraphics();
+  $('fullTex').onchange = () => {
+    store.set('fullTextures', $('fullTex').checked ? '1' : null);
+    renderGraphics();
+    if (player) { const p = player; p.setTextureScale(textureScale()).then(() => preloadStages(p)); }
+  };
+  $('preload').onchange = () => {
+    store.set('noPreload', $('preload').checked ? null : '1');
+    if (!player) return;
+    if (preloadOn()) preloadStages(player); else player.dropOthers();
+  };
   // Language: names in the list and dialog, and the lines.
   $('lang').value = lang;
   $('lang').onchange = () => {

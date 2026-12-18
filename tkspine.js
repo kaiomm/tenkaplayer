@@ -2567,6 +2567,17 @@ class Renderer {
 TK.Renderer = Renderer;
 
 // Upload an image as a premultiplied, mipmapped texture.
+// The image itself, or a copy shrunk to scale on a 2D canvas (each halving averages 2x2 pixels).
+function scaled(img, scale) {
+  if (!(scale < 1)) return img;
+  const cv = document.createElement('canvas');
+  cv.width = Math.max(1, Math.round(img.width * scale)); cv.height = Math.max(1, Math.round(img.height * scale));
+  const ctx = cv.getContext('2d');
+  ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(img, 0, 0, cv.width, cv.height);
+  return cv;
+}
+
 function makeTexture(gl, image) {
   const t = gl.createTexture();
   gl.bindTexture(gl.TEXTURE_2D, t);
@@ -2589,6 +2600,8 @@ function makeTexture(gl, image) {
 // config: backgroundColor ('rrggbbaa'), defaultMix, fitHeight, viewport.pad{Left,Right,Top,Bottom} ('3%'),
 //         and optionally a model to show right away: skelUrl | jsonUrl, atlasUrl, pageQuery (appended to the
 //         atlas page URLs), with success(player) and error(player, message).
+// config.textureScale (default 1): textures go to the GPU at this fraction of their size, shrunk in the
+// browser as they load (0.5 takes a quarter of the GPU memory); setTextureScale() changes it later.
 // Several models can live in one player: prepare(model) loads one (atlas, textures, skeleton data) without
 // showing it, and show(model) swaps it in once it is ready, keeping the current one on screen until then.
 // The page may set: userView {zoom, x, y} (on top of the fitted view) and fitBox {x, y, width, height}
@@ -2607,6 +2620,7 @@ class Player {
     this.shown = null;         // the model on screen
     this.gen = 0;              // GL context generation: textures made in an older one are gone
     this.contextLost = false;
+    this.textureScale = config.textureScale || 1;
     this.newCanvas();
     if (config.atlasUrl) {
       this.show(config).then(shown => {
@@ -2670,8 +2684,11 @@ class Player {
       const img = new Image();
       img.crossOrigin = 'anonymous';   // textures may come from another origin (the asset server); WebGL needs CORS
       img.onload = () => {
-        if (!p.width) { p.width = img.width; p.height = img.height; }
-        if (this.gen === gen) p.texture = makeTexture(gl, img);
+        if (!p.width) { p.width = img.width; p.height = img.height; }   // UVs use the atlas size, whatever the texture's
+        if (this.gen === gen) {
+          if (p.texture && gl.isTexture(p.texture)) gl.deleteTexture(p.texture);
+          p.texture = makeTexture(gl, scaled(img, this.textureScale));
+        }
         resolve();
       };
       img.onerror = () => reject(new Error('Could not load ' + p.url));
@@ -2689,6 +2706,15 @@ class Player {
       this.models.set(key, loading);
     }
     return this.models.get(key);
+  }
+
+  // Change the texture size: the model on screen is made again at the new size; the others are dropped
+  // (the page preloads them again if it wants them).
+  async setTextureScale(scale) {
+    if (scale === this.textureScale) return;
+    this.textureScale = scale;
+    this.dropOthers();
+    if (this.shown && !this.contextLost) await this.upload(this.shown);
   }
 
   // Free every loaded model but the one on screen (its textures and its cache entry).
