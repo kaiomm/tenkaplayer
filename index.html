@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>TenkaPlayer</title>
-<script src="tkspine.js?v=7"></script>
+<script src="tkspine.js?v=8"></script>
 <style>
   :root { --bg: #1b1d22; --panel: #24272e; --text: #e6e6e6; --muted: #9aa0aa; --accent: #e8a33d; }
   * { box-sizing: border-box; }
@@ -86,6 +86,7 @@ const $ = id => document.getElementById(id);
 const ASSET_HOST = 'assets/';   // TODO: the Cloudflare asset URL
 const LOCAL = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname) || location.protocol === 'file:';
 const ASSETS = new URLSearchParams(location.search).get('assets') || (LOCAL ? 'assets/' : ASSET_HOST);
+const version = v => v ? '?v=' + v : '';
 let index = {}, cur = { id: null, stage: '0', face: {}, anim: null }, player = null;
 let view = { zoom: 1, x: 0, y: 0 };   // user zoom and pan, applied by the patched player each frame
 let zones = [];                        // the prefab's tap zones, from <id>_<variant>.touch.json
@@ -97,14 +98,16 @@ function load() {
   const holder = $('player');
   holder.replaceWith(Object.assign(document.createElement('div'), { id: 'player' }));
   const base = `${ASSETS}models/${cur.id}/${cur.id}_${cur.stage}`;
+  const ver = version((index[cur.id].v || {})[cur.stage]);   // content hash from index.json, so the server can cache for good
   $('msg').textContent = base;
   zones = [];
   stopReaction();
   renderLines();
-  fetch(base + '.touch.json').then(r => r.ok ? r.json() : []).then(z => { if (base.endsWith(cur.id + '_' + cur.stage)) zones = z; }).catch(() => {});
+  fetch(base + '.touch.json' + ver).then(r => r.ok ? r.json() : []).then(z => { if (base.endsWith(cur.id + '_' + cur.stage)) zones = z; }).catch(() => {});
   player = new TK.Player('player', {
-    ...((index[cur.id].json || []).includes(cur.stage) ? { jsonUrl: base + '.json' } : { skelUrl: base + '.skel' }),
-    atlasUrl: base + '.atlas',
+    ...((index[cur.id].json || []).includes(cur.stage) ? { jsonUrl: base + '.json' + ver } : { skelUrl: base + '.skel' + ver }),
+    atlasUrl: base + '.atlas' + ver,
+    pageQuery: ver,   // the atlas pages get the same version
     premultipliedAlpha: true,   // textures are premultiplied on upload (tkspine does this)
     backgroundColor: $('bgc').value + 'ff',
     alpha: false,
@@ -276,7 +279,7 @@ function react(e) {
   const dur = secs ? Math.max(2.5, secs + 0.6) : Math.max(2.5, 1.5 + text.length * 0.06);
   reaction = { e, emo: 'Emo_' + String(e.emo).padStart(2, '0'), timer: setTimeout(endReaction, dur * 1000) };
   if ($('voice').checked && e.voice) {
-    reaction.audio = new Audio(`${ASSETS}voices/se${e.voice}_jp.ogg`);
+    reaction.audio = new Audio(`${ASSETS}voices/se${e.voice}_jp.ogg` + version((touch.voiceVersions || {})[e.voice]));
     reaction.audio.play().catch(() => {});
   }
   $('dialog').querySelector('.who').textContent = (index[cur.id] && index[cur.id].name) || cur.id;

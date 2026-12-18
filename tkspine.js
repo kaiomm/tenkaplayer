@@ -2627,7 +2627,7 @@ class Player {
       return kind === 'bytes' ? new Uint8Array(await r.arrayBuffer()) : r.text();
     };
     const atlas = new Atlas(await get(c.atlasUrl, 'text'));
-    const dir = c.atlasUrl.slice(0, c.atlasUrl.lastIndexOf('/') + 1);
+    const dir = c.atlasUrl.split('?')[0].slice(0, c.atlasUrl.split('?')[0].lastIndexOf('/') + 1);
     await Promise.all(atlas.pages.map(p => new Promise((resolve, reject) => {
       const img = new Image();
       img.crossOrigin = 'anonymous';   // textures may come from another origin (the asset server); WebGL needs CORS
@@ -2637,7 +2637,7 @@ class Player {
         resolve();
       };
       img.onerror = () => reject(new Error('Could not load ' + dir + p.name));
-      img.src = dir + p.name;
+      img.src = dir + p.name + (c.pageQuery || '');
     })));
     const loader = new AtlasLoader(atlas);
     const data = c.jsonUrl ? readJson(await get(c.jsonUrl, 'text'), loader) : readSkel(await get(c.skelUrl, 'bytes'), loader);
