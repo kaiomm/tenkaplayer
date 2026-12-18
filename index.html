@@ -1,0 +1,792 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TenkaPlayer</title>
+<script src="tkspine.js?v=7"></script>
+<style>
+  :root { --bg: #1b1d22; --panel: #24272e; --text: #e6e6e6; --muted: #9aa0aa; --accent: #e8a33d; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 14px system-ui, sans-serif; display: flex; height: 100vh; height: 100dvh; }
+  /* The settings panel opens over the stage from the menu button at the bottom left. */
+  aside { position: fixed; left: 14px; bottom: 74px; width: 276px; max-height: calc(100vh - 88px); max-height: calc(100dvh - 88px); z-index: 3;
+    background: var(--panel); border: 1px solid #3a3e48; border-radius: 8px; box-shadow: 0 6px 24px rgba(0,0,0,.5);
+    padding: 12px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; }
+  #menu { position: fixed; left: 14px; bottom: 14px; z-index: 3; width: 48px; height: 48px; border-radius: 50%; padding: 0;
+    display: grid; place-items: center; background: rgba(36, 39, 46, .9); border: 1px solid #3a3e48; }
+  #menu.on { border-color: var(--accent); color: var(--accent); }
+  #menu svg { width: 24px; height: 24px; }
+  label { display: flex; flex-direction: column; gap: 4px; color: var(--muted); font-size: 12px; }
+  select, input[type=color], input[type=search] { width: 100%; background: var(--bg); color: var(--text); border: 1px solid #3a3e48; border-radius: 4px; padding: 4px; }
+  .row { display: flex; gap: 6px; }
+  .row { flex-wrap: wrap; }
+  .row button { flex: 1; white-space: nowrap; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(64px, 1fr)); gap: 6px; }
+  #groups { display: flex; flex-direction: column; gap: 12px; }
+  .grid button { text-align: center; }
+  label.owned .grid { opacity: .4; pointer-events: none; }
+  [hidden] { display: none !important; }
+  button { background: var(--bg); color: var(--text); border: 1px solid #3a3e48; border-radius: 4px; padding: 5px 8px; cursor: pointer; text-align: left; }
+  button.on { border-color: var(--accent); color: var(--accent); }
+  #anims { display: flex; flex-direction: column; gap: 4px; }
+  #stage { flex: 1; position: relative; }
+  #player { position: absolute; inset: 0; }
+  #stage { cursor: grab; touch-action: none; overflow: hidden; }
+  #stage.panning { cursor: grabbing; }
+  #zones { position: absolute; inset: 0; pointer-events: none; }
+  /* Outfit rail (right edge, like the game's character screen) and the EROLABS / Nutaku switch (top). */
+  #rail { position: absolute; right: 14px; top: 50%; transform: translateY(-50%); display: flex; flex-direction: column; gap: 22px; z-index: 2; }
+  #rail button, #platform button { background: none; border: none; padding: 0; cursor: pointer; color: #fff; position: relative; }
+  #rail img { width: 56px; height: 48px; object-fit: contain; display: block; filter: drop-shadow(0 1px 2px rgba(0,0,0,.6)); }
+  #rail sup { position: absolute; right: -6px; top: -10px; font: 500 22px system-ui, sans-serif; text-shadow: 0 1px 2px rgba(0,0,0,.6); }
+  #rail .txt { display: block; width: 56px; font-size: 22px; text-align: center; }
+  #rail .dim { opacity: .4; }
+  #rail button:hover { opacity: 1; }
+  #platform { position: absolute; top: 10px; left: 50%; transform: translateX(-50%); display: flex; gap: 8px; z-index: 2; }
+  #platform button { opacity: .4; filter: grayscale(.6); }
+  #platform button.on { opacity: 1; filter: none; }
+  #platform button:disabled { cursor: default; }
+  #platform img { height: 44px; display: block; }
+  #platform .txt { font-size: 13px; padding: 6px 12px; background: #24272e; border-radius: 6px; }
+  .chars { display: flex; flex-direction: column; gap: 6px; }
+  #char { height: 220px; flex: none; overflow-y: auto; scrollbar-width: thin; display: flex; flex-direction: column; gap: 2px;
+    background: var(--bg); border: 1px solid #3a3e48; border-radius: 4px; padding: 3px; }
+  #char button { border: 1px solid transparent; padding: 3px 5px; font-size: 11px; flex: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #char button .id { color: var(--muted); margin-right: 5px; font-variant-numeric: tabular-nums; }
+  #char button.on { border-color: var(--accent); color: var(--accent); }
+  #msg { color: var(--muted); font-size: 12px; }
+  #dialog { position: absolute; left: 50%; bottom: 74px;   /* above the menu button */ transform: translateX(-50%); width: min(92%, 640px);
+    background: rgba(20, 22, 26, .9); border: 1px solid #3a3e48; border-radius: 8px; padding: 10px 14px;
+    font-size: 15px; line-height: 1.45; pointer-events: none; }
+  #dialog .who { color: var(--accent); font-size: 12px; margin-bottom: 4px; }
+  #lines .row button { flex: none; }
+</style>
+</head>
+<body>
+<aside id="side" hidden>
+  <div class="chars"><input type="search" id="search" placeholder="Search name or id">
+    <div id="char" role="listbox" aria-label="Character"></div></div>
+  <label>Prefab <div class="row" id="stages"></div></label>
+  <label>Skin <div class="row" id="skins"></div></label>
+  <div id="groups"></div>
+  <label>Background <input type="color" id="bgc" value="#1b1d22"></label>
+  <label>Animation <div id="anims"></div></label>
+  <label><span><input type="checkbox" id="showZones"> Show touch zones</span></label>
+  <label>Lines <select id="lang"><option value="en">English</option><option value="jp">Japanese</option><option value="kr">Korean</option><option value="sc">Chinese (simplified)</option><option value="tc">Chinese (traditional)</option></select>
+    <span><input type="checkbox" id="voice" checked> Voice</span>
+    <div id="lines"></div></label>
+  <div id="msg"></div>
+</aside>
+<div id="stage"><div id="player"></div><canvas id="zones"></canvas><div id="rail"></div><div id="platform" hidden></div><button id="menu" title="Settings" aria-label="Settings" aria-expanded="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button><div id="dialog" hidden><div class="who"></div><div class="text"></div></div></div>
+<script>
+const $ = id => document.getElementById(id);
+// Where models/, voices/ and ui/ are served from (URL ending in /). Locally they sit in assets/
+// (gitignored); anywhere else the page reads them from ASSET_HOST. ?assets=<url/> overrides both.
+const ASSET_HOST = 'assets/';   // TODO: the Cloudflare asset URL
+const LOCAL = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname) || location.protocol === 'file:';
+const ASSETS = new URLSearchParams(location.search).get('assets') || (LOCAL ? 'assets/' : ASSET_HOST);
+let index = {}, cur = { id: null, stage: '0', face: {}, anim: null }, player = null;
+let view = { zoom: 1, x: 0, y: 0 };   // user zoom and pan, applied by the patched player each frame
+let zones = [];                        // the prefab's tap zones, from <id>_<variant>.touch.json
+let touch = { chars: {}, lines: {}, voices: {} };   // models/interactive.json (extract_touch.py)
+let reaction = null;                   // the touch reaction playing now
+
+function load() {
+  if (player) { try { player.stopRendering(); } catch (e) {} }
+  const holder = $('player');
+  holder.replaceWith(Object.assign(document.createElement('div'), { id: 'player' }));
+  const base = `${ASSETS}models/${cur.id}/${cur.id}_${cur.stage}`;
+  $('msg').textContent = base;
+  zones = [];
+  stopReaction();
+  renderLines();
+  fetch(base + '.touch.json').then(r => r.ok ? r.json() : []).then(z => { if (base.endsWith(cur.id + '_' + cur.stage)) zones = z; }).catch(() => {});
+  player = new TK.Player('player', {
+    ...((index[cur.id].json || []).includes(cur.stage) ? { jsonUrl: base + '.json' } : { skelUrl: base + '.skel' }),
+    atlasUrl: base + '.atlas',
+    premultipliedAlpha: true,   // textures are premultiplied on upload (tkspine does this)
+    backgroundColor: $('bgc').value + 'ff',
+    alpha: false,
+    showControls: false,        // no pause button, and a click on the canvas no longer pauses
+    defaultMix: 0.08,           // the game's SkeletonDataAsset defaultMix
+    fitHeight: true,            // fill the screen height
+    viewport: { padLeft: '3%', padRight: '3%', padTop: '3%', padBottom: '3%' },
+    success: p => {
+      if (p !== player) return;   // a newer load replaced this one while it was loading
+      p.userView = view;
+      groups = faceGroups(p.skeleton.data);
+      const hidden = new Set(groups.flatMap(g => g.hides));
+      const names = p.skeleton.data.animations.map(a => a.name).filter(n => !hidden.has(n) && !/^edit\//i.test(n));   // Edit/* are the animators' working copies and tests
+      const resume = cur.resume; cur.resume = null;
+      const start = resume && names.includes(resume.anim) ? resume.anim : names.includes('Idle') ? 'Idle' : names[0];
+      renderAnims(names, start);
+      renderGroups();
+      const skins = p.skeleton.data.skins.map(s => s.name).filter(n => n !== 'default');
+      const want = cur.skin || 'Lv' + ((parseInt(cur.stage) || 0) + 1);
+      renderSkins(skins, skins.includes(want) ? want : skins[0]);
+      if (start) playAnim(start);
+      if (resume && start === resume.anim) resumeTracks(resume.times);
+    },
+    error: (p, msg) => { $('msg').textContent = msg; },
+  });
+}
+
+function renderAnims(names, active) {
+  const box = $('anims');
+  box.innerHTML = '';
+  for (const n of names) {
+    const b = document.createElement('button');
+    b.textContent = n;
+    b.className = n === active ? 'on' : '';
+    b.onclick = () => {
+      playAnim(n);
+      box.querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b));
+    };
+    box.appendChild(b);
+  }
+}
+
+function setSkin(name) {
+  const sk = player.skeleton;
+  sk.setSkinByName(name);
+  sk.setSlotsToSetupPose();
+  groups = faceGroups(sk.data);   // option labels depend on the skin
+  renderGroups();
+  const st = player.animationState, track = st.getCurrent(0);
+  if (!track) return;
+  // Refit the view to the new skin, then put every track back on the frame it was on.
+  const times = st.tracks.map(t => t && { name: t.animation.name, time: t.trackTime });
+  playAnim(track.animation.name);
+  resumeTracks(times);
+}
+
+// The player clears every track when it changes animation, so the face layers go back on after it.
+function playAnim(name) {
+  stopReaction();
+  cur.anim = name;
+  player.setAnimation(name);
+  applyGroups();
+}
+
+// Only for characters without reactions in the table: tapping the chest plays Hit once.
+function playHit() {
+  const st = player.animationState, data = player.skeleton.data;
+  const loop = cur.anim;
+  if (!loop || /Hit$/.test(loop)) return;
+  const hit = /^AVG_/.test(loop) && data.findAnimation('AVG_Hit') ? 'AVG_Hit' : 'Hit';
+  if (!data.findAnimation(hit)) return;
+  st.setAnimation(0, hit, false);
+  st.addAnimation(0, loop, true, 0).listener = { start: () => { if (player.animationState === st) applyGroups(); } };
+  applyGroups();
+}
+
+// A zone's polygon in world coordinates: points are relative to the bone, in its rotated frame
+// (BoneFollower with followBoneRotation; followLocalScale is off, so no bone scale).
+function zonePolygon(z) {
+  const sk = player.skeleton, bone = z.bone ? sk.findBone(z.bone) : sk.getRootBone();   // no bone: the root
+  if (!bone) return null;
+  const r = z.rotate ? bone.getWorldRotationX() * Math.PI / 180 : 0, c = Math.cos(r), s = Math.sin(r);
+  const out = [];
+  for (let i = 0; i < z.points.length; i += 2) {
+    const px = z.points[i], py = z.points[i + 1];
+    out.push([sk.x + bone.worldX + c * px - s * py, sk.y + bone.worldY + s * px + c * py]);
+  }
+  return out;
+}
+
+// Fit and centre the view on the touch zones (body, chest, head) instead of the animation bounds, which
+// also count capes, weapons and effects. Measured once, on the first drawn frame, so the view stays still.
+function fitToZones() {
+  if (!player || player.fitBox || !zones.length || zones.fitSkipped || !player.lastCamera) return;
+  let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+  for (const z of zones) for (const [x, y] of zonePolygon(z) || []) {
+    x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y);
+  }
+  if (!(x1 > x0 && y1 > y0)) return;
+  // Zones far bigger than the model (13013's airship has generic ones) are no guide: keep the animation bounds.
+  const v = player.currentViewport;
+  if (v && y1 - y0 > 1.5 * v.height) { player.fitBox = null; zones.fitSkipped = true; return; }
+  const pad = 0.03 * (y1 - y0);
+  player.fitBox = { x: x0 - pad, y: y0 - pad, width: x1 - x0 + 2 * pad, height: y1 - y0 + 2 * pad };
+}
+
+function inside(poly, x, y) {
+  let inn = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const [xi, yi] = poly[i], [xj, yj] = poly[j];
+    if ((yi > y) !== (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi) inn = !inn;
+  }
+  return inn;
+}
+
+// Canvas pixel <-> world, from the camera the player used for the last frame (y is up in the world).
+// In CSS pixels: the canvas buffer is larger on high-density screens, but the camera works in CSS pixels.
+const cssSize = cv => ({ width: cv.clientWidth, height: cv.clientHeight });
+function toWorld(px, py) {
+  const cam = player.lastCamera, cv = cssSize(player.canvas);
+  return [cam.x + (px - cv.width / 2) * cam.zoom, cam.y - (py - cv.height / 2) * cam.zoom];
+}
+function toScreen(wx, wy) {
+  const cam = player.lastCamera, cv = cssSize(player.canvas);
+  return [(wx - cam.x) / cam.zoom + cv.width / 2, cv.height / 2 - (wy - cam.y) / cam.zoom];
+}
+
+// The chest zone(s). Most prefabs have three zones, body / chest / head (Touch_00-02 or Touch_03-05),
+// on bones that vary a lot (Spine3, SP3, Body02, Bip_Rot...), so the middle one is the chest. Other
+// layouts (12014 and 12020 have two girls, 10191 has extras) go by the bone's name.
+const CHEST_BONE = /spine|bust|chest|breast|oppai|^(?:[A-Z]_)?SP\d/i;
+function chestZones() {
+  if (zones.length === 3) return [zones[1]];
+  const byBone = zones.filter(z => CHEST_BONE.test(z.bone));
+  return byBone.length ? byBone : zones.slice(1, 2);
+}
+
+// ---- Touch reactions (Interactive table, see extract_touch.py) ----
+// Each tap zone Touch_NN has a pool of reactions with trigger NN; a tap picks one at random. A reaction
+// plays its animation (3 Hit, 4 Idle, N Act_N) then its next one, shows expression Emo_<emo>, plays the
+// voice and shows the line, then everything goes back to the chosen animation.
+// Triggers 98, 99 and 100 are not taps; they get buttons under Lines.
+function reactionsFor(id) { return (touch.chars[id] || {}).entries || []; }
+function triggerOf(z) { const m = z.name.match(/(\d+)$/); return m ? Number(m[1]) : null; }
+function animName(code) { return code === 3 ? 'Hit' : code === 4 ? 'Idle' : code >= 11 ? 'Act_' + code : null; }
+function lineText(e) {
+  const t = touch.lines[e.line] || {};
+  return t[$('lang').value] || t.en || '';
+}
+
+function pickFrom(pool) {
+  if (!pool.length) return null;
+  const fresh = pool.length > 1 && reaction ? pool.filter(e => e.line !== reaction.e.line) : pool;
+  return fresh[Math.floor(Math.random() * fresh.length)];
+}
+
+function react(e) {
+  if (!e || !player || !player.skeleton) return;
+  stopReaction();
+  const st = player.animationState, data = player.skeleton.data;
+  const has = n => n && data.findAnimation(n) ? n : null;
+  const a = has(animName(e.anim)), n = has(animName(e.next));
+  const body = st.getCurrent(0) && st.getCurrent(0).animation.name;
+  if (a && !(a === body && a === n)) {          // Idle while Idle keeps going instead of restarting
+    st.setAnimation(0, a, a === n);
+    if (n && n !== a) st.addAnimation(0, n, true, 0).listener = { start: () => { if (player.animationState === st) applyGroups(); } };
+  } else if (n && n !== body) st.setAnimation(0, n, true);
+  const text = lineText(e), secs = touch.voices[e.voice];
+  const dur = secs ? Math.max(2.5, secs + 0.6) : Math.max(2.5, 1.5 + text.length * 0.06);
+  reaction = { e, emo: 'Emo_' + String(e.emo).padStart(2, '0'), timer: setTimeout(endReaction, dur * 1000) };
+  if ($('voice').checked && e.voice) {
+    reaction.audio = new Audio(`${ASSETS}voices/se${e.voice}_jp.ogg`);
+    reaction.audio.play().catch(() => {});
+  }
+  $('dialog').querySelector('.who').textContent = (index[cur.id] && index[cur.id].name) || cur.id;
+  $('dialog').querySelector('.text').textContent = text;
+  $('dialog').hidden = !text;
+  applyGroups();
+}
+
+function stopReaction() {
+  if (!reaction) return;
+  clearTimeout(reaction.timer);
+  if (reaction.audio) reaction.audio.pause();
+  reaction = null;
+  $('dialog').hidden = true;
+}
+
+function endReaction() {
+  stopReaction();
+  if (!player || !player.skeleton) return;
+  const st = player.animationState, cur0 = st.getCurrent(0);
+  if (cur.anim && (!cur0 || cur0.animation.name !== cur.anim)) st.setAnimation(0, cur.anim, true);
+  applyGroups();
+}
+
+// The zone under a point: the smallest one, since the body zone also covers the chest and the head.
+function zoneAt(x, y) {
+  let best = null, bestArea = Infinity;
+  for (const z of zones) {
+    const poly = zonePolygon(z);
+    if (!poly || !inside(poly, x, y)) continue;
+    let area = 0;
+    poly.forEach(([x1, y1], i) => { const [x2, y2] = poly[(i + 1) % poly.length]; area += x1 * y2 - x2 * y1; });
+    if (Math.abs(area) < bestArea) { bestArea = Math.abs(area); best = z; }
+  }
+  return best;
+}
+
+function tap(px, py) {
+  if (!player || !player.lastCamera || !player.skeleton) return;
+  const [x, y] = toWorld(px, py);
+  const all = reactionsFor(cur.id);
+  if (!all.length) {   // no table entries for this character: the old chest tap
+    if (chestZones().some(z => { const poly = zonePolygon(z); return poly && inside(poly, x, y); })) playHit();
+    return;
+  }
+  const z = zoneAt(x, y);
+  if (z) react(pickFrom(all.filter(e => e.trigger === triggerOf(z))));
+}
+
+function renderLines() {
+  const box = $('lines');
+  box.innerHTML = '';
+  const all = reactionsFor(cur.id);
+  if (!all.length) { box.textContent = 'No reactions for this character.'; return; }
+  const row = Object.assign(document.createElement('div'), { className: 'row' });
+  const triggers = [...new Set(all.map(e => e.trigger))].sort((a, b) => a - b);
+  for (const t of triggers) {
+    const pool = all.filter(e => e.trigger === t);
+    const b = document.createElement('button');
+    b.textContent = `${t < 98 ? 'Touch_' + String(t).padStart(2, '0') : 'Trigger ' + t} (${pool.length})`;
+    b.title = t < 98 ? 'Same as tapping that zone' : 'Not a tap: a line the game plays elsewhere';
+    b.onclick = () => react(pickFrom(pool));
+    row.appendChild(b);
+  }
+  box.appendChild(row);
+}
+
+// Zoom by f around canvas pixel (px, py): the world point under it stays put.
+function zoomAt(px, py, f) {
+  if (!player || !player.lastCamera) return;
+  const cam = player.lastCamera, cv = cssSize(player.canvas);
+  const nz = Math.min(20, Math.max(0.2, view.zoom * f));
+  f = nz / view.zoom;
+  const [wx, wy] = toWorld(px, py), z2 = cam.zoom / f;
+  const bx = cam.x - view.x, by = cam.y - view.y;
+  view.zoom = nz;
+  view.x = wx - (px - cv.width / 2) * z2 - bx;
+  view.y = wy + (py - cv.height / 2) * z2 - by;
+}
+
+function setupStage() {
+  const stage = $('stage'), pts = new Map();
+  let start = null, moved = false, pinch = 0;
+  const local = e => { const r = stage.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+  stage.addEventListener('pointerdown', e => {
+    if (e.target.closest('#rail, #platform, #menu')) return;   // their own buttons, not a tap or a drag
+    stage.setPointerCapture(e.pointerId);
+    pts.set(e.pointerId, local(e));
+    if (pts.size === 1) { start = local(e); moved = false; }
+    if (pts.size === 2) { const [a, b] = [...pts.values()]; pinch = Math.hypot(a[0] - b[0], a[1] - b[1]); moved = true; }
+  });
+  stage.addEventListener('pointermove', e => {
+    if (!pts.has(e.pointerId) || !player || !player.lastCamera) return;
+    const prev = pts.get(e.pointerId), now = local(e);
+    pts.set(e.pointerId, now);
+    if (pts.size === 2) {
+      const [a, b] = [...pts.values()], d = Math.hypot(a[0] - b[0], a[1] - b[1]);
+      if (pinch) zoomAt((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, d / pinch);
+      pinch = d;
+      return;
+    }
+    if (!moved && Math.hypot(now[0] - start[0], now[1] - start[1]) < 5) return;
+    moved = true;
+    stage.classList.add('panning');
+    const z = player.lastCamera.zoom;
+    view.x -= (now[0] - prev[0]) * z;
+    view.y += (now[1] - prev[1]) * z;
+  });
+  const end = e => {
+    if (!pts.has(e.pointerId)) return;
+    const p = pts.get(e.pointerId);
+    pts.delete(e.pointerId);
+    if (pts.size < 2) pinch = 0;
+    if (!pts.size) {
+      stage.classList.remove('panning');
+      if (!moved && e.type === 'pointerup') tap(...p);
+    }
+  };
+  stage.addEventListener('pointerup', end);
+  stage.addEventListener('pointercancel', end);
+  stage.addEventListener('wheel', e => { e.preventDefault(); zoomAt(...local(e), Math.exp(-e.deltaY * 0.0015)); }, { passive: false });
+  stage.addEventListener('dblclick', e => { if (!e.target.closest('#rail, #platform, #menu')) { view.zoom = 1; view.x = 0; view.y = 0; } });
+
+  // Touch zone overlay: the chest zone in the accent colour, the others muted.
+  const cv = $('zones'), ctx = cv.getContext('2d');
+  (function draw() {
+    requestAnimationFrame(draw);
+    if (cv.width !== stage.clientWidth || cv.height !== stage.clientHeight) { cv.width = stage.clientWidth; cv.height = stage.clientHeight; }
+    ctx.clearRect(0, 0, cv.width, cv.height);
+    fitToZones();
+    if (!$('showZones').checked || !player || !player.lastCamera || !player.skeleton) return;
+    const chests = chestZones();
+    for (const z of zones) {
+      const poly = zonePolygon(z);
+      if (!poly) continue;
+      ctx.beginPath();
+      poly.forEach(([x, y], i) => { const [sx, sy] = toScreen(x, y); i ? ctx.lineTo(sx, sy) : ctx.moveTo(sx, sy); });
+      ctx.closePath();
+      // Accent: the chest of each body / chest / head trio (Touch_01, 04, 07), or the guessed chest without table data.
+      const chest = reactionsFor(cur.id).length ? triggerOf(z) % 3 === 1 : chests.includes(z);
+      ctx.strokeStyle = chest ? '#e8a33d' : '#7f8794';
+      ctx.fillStyle = chest ? 'rgba(232,163,61,.18)' : 'rgba(127,135,148,.08)';
+      ctx.lineWidth = 2;
+      ctx.fill(); ctx.stroke();
+      const [lx, ly] = toScreen(...poly[0]);
+      ctx.fillStyle = ctx.strokeStyle; ctx.font = '12px system-ui';
+      const n = reactionsFor(cur.id).filter(e => e.trigger === triggerOf(z)).length;
+      ctx.fillText(`${z.name} (${z.bone}), ${n} lines`, lx + 4, ly - 4);
+    }
+  })();
+}
+
+// Face layer groups, each played on its own track above the body animation (track 0):
+// - "Emo": an animation that is a sheet of expressions, one per keyed frame. Each frame becomes a
+//   one-frame pose holding the attachment every keyed slot has at that time.
+//   Models without it but with Emo_NN slots get one option per slot (show it, hide the others).
+// - "<Name>/<N>" animations (Slot/0 .. Slot/8 on 10211): each one is already a pose.
+let groups = [];
+
+function attachmentPose(name, slotIndexes, attachmentAt) {
+  const timelines = slotIndexes.map(i => {
+    const t = new TK.AttachmentTimeline(1);
+    t.slotIndex = i;
+    t.setFrame(0, 0, attachmentAt(i));
+    return t;
+  });
+  return new TK.Animation(name, timelines, 0);
+}
+
+// Timelines look attachments up by their skin key, which can differ from attachment.name
+// (10211: key "Texture_0/Emo_06" holds an attachment named "Texture_0/Emo_1").
+function skinKey(sk, slotIndex, att) {
+  if (!att) return null;
+  for (const skin of [sk.skin, sk.data.defaultSkin]) {
+    const map = skin && skin.attachments[slotIndex];
+    if (map) for (const k in map) if (map[k] === att) return k;
+  }
+  return att.name;
+}
+
+// An attachment key for a slot: its setup one, else the first one the current or default skin has.
+function slotKey(data, slotData) {
+  if (slotData.attachmentName) return slotData.attachmentName;
+  const skin = player && player.skeleton && player.skeleton.skin;
+  for (const s of [skin, data.defaultSkin]) {
+    const map = s && s.attachments[slotData.index];
+    if (map) for (const k in map) return k;
+  }
+  return null;
+}
+
+// Face layers: Emo_N (eyes, eyebrows) with its Emo_N_xx / Blush_N / Slot_N extras (mouth, blush).
+const FACE_SLOT = /^(?:Emo|Blush|Slot)_(\d+)(?:_\d+)?$/;
+
+// The expression sheet: an animation that only switches face layers, one expression per keyed frame.
+// Across the 952 models it is called Emo (505), Pos (125), Face (18), Work/Emo, work/Emo, Edit/Emo or EMO.
+function findSheet(data) {
+  const sheets = data.animations.filter(a => a.timelines.length
+    && a.timelines.every(t => t instanceof TK.AttachmentTimeline && FACE_SLOT.test(data.slots[t.slotIndex].name))
+    && a.timelines.some(t => t.attachmentNames.some(n => n))
+    && !/\/\d+$/.test(a.name));   // Slot/N poses (10211) are handled with the sheet, not as one
+  const rank = a => a.name === 'Emo' ? 0 : /(^|\/)emo$/i.test(a.name) ? 1 : a.name === 'Face' ? 2 : a.name === 'Pos' ? 3 : 4;
+  return sheets.sort((x, y) => rank(x) - rank(y))[0];
+}
+
+function faceGroups(data) {
+  const out = [];
+  const isMain = i => /^Emo_\d+$/.test(data.slots[i].name);
+  const byPrefix = {};
+  for (const a of data.animations) {
+    const m = a.name.match(/^(.+)\/(\d+)$/);
+    if (m) (byPrefix[m[1]] = byPrefix[m[1]] || []).push(a);
+  }
+  const groupOf = s => (s.name.match(FACE_SLOT) || [])[1];
+  const face = data.slots.filter(s => groupOf(s) !== undefined);
+  const sheet = findSheet(data);
+  const sheetSlots = sheet ? sheet.timelines.map(t => t.slotIndex) : [];
+  // Every pose keys the same slots, so switching between a sheet frame and a layer group never
+  // leaves a layer of the previous expression on.
+  const all = [...new Set([...face.map(s => s.index), ...sheetSlots])];
+  const options = [], seen = new Set();
+  if (sheet) {
+    // Each keyed frame N is one whole expression. Slot/N animations (10211) are the same
+    // expression again: they show nothing themselves and only hide every layer outside group N,
+    // so they are folded into this group instead of getting buttons of their own.
+    const times = [...new Set([0, ...sheet.timelines.flatMap(t => Array.from(t.frames))])]
+      .filter(t => t <= sheet.duration + 1e-6).sort((a, b) => a - b);
+    const sk = new TK.Skeleton(data);   // scratch skeleton, current skin
+    if (player && player.skeleton && player.skeleton.skin) sk.setSkin(player.skeleton.skin);
+    times.forEach((time, k) => {
+      sk.setToSetupPose();
+      sheet.apply(sk, time, time, false, [], 1, TK.MixBlend.setup, TK.MixDirection.mixIn);
+      // A frame with no face on (10164's closing key, 10007's Pos frames 0 and 1) is not an expression.
+      if (!sheetSlots.some(i => sk.slots[i].attachment)) return;
+      const shownMain = sheetSlots.filter(i => isMain(i) && sk.slots[i].attachment).map(i => data.slots[i].name);
+      const label = shownMain[0] || `${sheet.name} #${k}`;
+      if (seen.has(label)) return;   // some sheets repeat the last frame
+      seen.add(label);
+      const names = {};
+      for (const i of sheetSlots) names[i] = skinKey(sk, i, sk.slots[i].attachment);
+      // Layers the sheet never keys (10211's Slot_00/01/03) keep their setup state.
+      options.push({ label, anim: attachmentPose(label, all, i => i in names ? names[i] : data.slots[i].attachmentName) });
+    });
+  }
+  // Faces the sheet leaves out (all of them when there is no sheet, 10902): expression N is every
+  // layer of group N, with its attachments from the skins (the setup pose often has only Emo_00 on).
+  const ids = [...new Set(face.filter(s => isMain(s.index)).map(groupOf))].sort();
+  for (const n of ids) {
+    if (seen.has(`Emo_${n}`)) continue;
+    options.push({ label: `Emo_${n}`,
+      anim: attachmentPose(`Emo_${n}`, all, i => groupOf(data.slots[i]) === n ? slotKey(data, data.slots[i]) : null) });
+  }
+  options.sort((x, y) => x.label.localeCompare(y.label));
+  if (options.length) {
+    out.push({ name: sheet ? sheet.name : 'Emo', hides: [...(sheet ? [sheet.name] : []), ...(byPrefix.Slot || []).map(a => a.name)], options });
+    if (sheet) delete byPrefix.Slot;
+  }
+  // Any other "<Name>/<N>" set of animations: each one is a pose of its own.
+  for (const [name, anims] of Object.entries(byPrefix)) {
+    if (anims.length < 2) continue;
+    anims.sort((a, b) => Number(a.name.split('/').pop()) - Number(b.name.split('/').pop()));
+    out.push({ name, hides: anims.map(a => a.name), options: anims.map(a => ({ label: a.name, anim: a })) });
+  }
+  return out;
+}
+
+// A body animation that keys a group's slots itself (Idle, Hit) shows its own face, so the group
+// stands back; the AVG_* versions carry no face keys and take the chosen expression.
+function ownedBy(anim, g) {
+  const slots = new Set(g.options.flatMap(o => o.anim.timelines.map(t => t.slotIndex)));
+  return anim && anim.timelines.some(t => t instanceof TK.AttachmentTimeline && slots.has(t.slotIndex));
+}
+
+// The home-screen animations always show their own face, even when they key none of it: 10902's Idle
+// relies on the setup pose (Emo_00 on, the rest off).
+const OWN_FACE = /^(?:Idle\d*|Hit)$/;
+
+function applyGroups() {
+  const track = player.animationState.getCurrent(0);
+  const body = track && track.animation;
+  groups.forEach((g, gi) => {
+    // AVG_* always take the chosen expression: 10902's switch every face layer on and leave the pick to the game.
+    const owned = !!body && (OWN_FACE.test(body.name) || (!/^AVG_/.test(body.name) && ownedBy(body, g)));
+    // A touch reaction shows its own expression over everything until it ends.
+    const forced = gi === 0 && reaction && g.options.find(o => o.label === reaction.emo);
+    if (forced) {
+      if (g.el) { g.el.classList.add('owned'); g.note.textContent = ' (set by the touch reaction)'; }
+      player.animationState.setAnimationWith(gi + 1, faceOver(body, forced), true);
+      return;
+    }
+    if (g.el) {
+      g.el.classList.toggle('owned', owned);
+      g.note.textContent = owned ? ` (set by ${body.name})` : '';
+    }
+    if (owned) {
+      // clearTrack leaves the expression's attachments on, so put the group's layers back to the
+      // setup pose; the body animation keys whatever it changes from there.
+      if (player.animationState.tracks[gi + 1]) {
+        player.animationState.clearTrack(gi + 1);
+        const slots = new Set(g.options.flatMap(o => o.anim.timelines.map(t => t.slotIndex)));
+        for (const i of slots) player.skeleton.slots[i].setToSetupPose();
+      }
+      return;
+    }
+    const pick = g.options.find(o => o.label === cur.face[g.name]) || g.options[0];
+    if (pick) player.animationState.setAnimationWith(gi + 1, faceOver(body, pick), true);
+  });
+}
+
+// The expression pose, minus the layers of its own group that the body animation animates over time:
+// 10094's AVG_Idle moves each expression's mouth (Emo_N_01), 10923's AVG_Hit flashes Emo_00.
+// Other groups' layers stay forced off, so a mouth from another expression never shows.
+function faceOver(body, pick) {
+  const n = (pick.label.match(FACE_SLOT) || [])[1];
+  if (!body || n === undefined) return pick.anim;
+  const data = player.skeleton.data;
+  const moving = new Set(body.timelines
+    .filter(t => t instanceof TK.AttachmentTimeline && t.frames.length > 1
+      && (data.slots[t.slotIndex].name.match(FACE_SLOT) || [])[1] === n)
+    .map(t => t.slotIndex));
+  if (!moving.size) return pick.anim;
+  return new TK.Animation(pick.anim.name, pick.anim.timelines.filter(t => !moving.has(t.slotIndex)), 0);
+}
+
+function renderGroups() {
+  const box = $('groups');
+  box.innerHTML = '';
+  for (const g of groups) {
+    if (!g.options.some(o => o.label === cur.face[g.name])) cur.face[g.name] = g.options[0] && g.options[0].label;
+    const label = document.createElement('label');
+    label.textContent = g.name;
+    g.note = label.appendChild(document.createElement('span'));
+    g.el = label;
+    const grid = Object.assign(document.createElement('div'), { className: 'grid' });
+    for (const o of g.options) {
+      const b = document.createElement('button');
+      b.textContent = o.label;
+      b.className = o.label === cur.face[g.name] ? 'on' : '';
+      b.onclick = () => {
+        cur.face[g.name] = o.label;
+        applyGroups();
+        grid.querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b));
+      };
+      grid.appendChild(b);
+    }
+    label.appendChild(grid);
+    box.appendChild(label);
+  }
+}
+
+function renderSkins(names, active) {
+  const box = $('skins');
+  box.innerHTML = '';
+  for (const n of names) {
+    const b = document.createElement('button');
+    b.textContent = n;
+    b.className = n === active ? 'on' : '';
+    b.onclick = () => { cur.skin = n; setSkin(n); box.querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b)); };
+    box.appendChild(b);
+  }
+  cur.skins = names;
+  renderRail();
+  if (active) setSkin(active);
+}
+
+// Icons from the game's uis bundle (assets/ui/, see its README.txt); text stands in if a file is missing.
+// The game has a single hanger sprite: the 1/2/3 are drawn on top and the unselected ones dimmed.
+const UI = {
+  hanger: ASSETS + 'ui/UIbtn_056.png',
+  skin: ASSETS + 'ui/UIbtn_057.png',
+  erolabs: ASSETS + 'ui/UIbtn_075_11.png',
+  nutaku: ASSETS + 'ui/UIbtn_075_13.png',
+};
+function icon(src, text) {
+  const img = new Image();
+  img.src = src;
+  img.alt = text;
+  img.onerror = () => img.replaceWith(Object.assign(document.createElement('span'), { className: 'txt', textContent: text }));
+  return img;
+}
+
+// Changing prefab keeps the skin on screen (otherwise a first load picks Lv<prefab + 1>).
+// It also keeps the animation going from the same frame on the new prefab.
+function keepSkin() {
+  if (player && player.skeleton && player.skeleton.skin) cur.skin = player.skeleton.skin.name;
+  const st = player && player.animationState;
+  cur.resume = st && st.getCurrent(0) ? { anim: cur.anim, times: st.tracks.map(t => t && { name: t.animation.name, time: t.trackTime }) } : null;
+}
+function resumeTracks(times) {
+  player.animationState.tracks.forEach((t, i) => { if (t && times[i] && times[i].name === t.animation.name) t.trackTime = times[i].time; });
+}
+
+const baseOf = s => s.replace(/_nutaku$/, '');
+const isNutaku = s => /_nutaku$/.test(s);
+
+// Hanger N = prefab N-1 (on the same platform as now); the camisole cycles the skins (Lv1, Lv2, Lv3).
+// The platform switch shows only for characters with Nutaku prefabs (10153, 10184).
+function renderRail() {
+  const rail = $('rail'), plat = $('platform');
+  rail.innerHTML = '';
+  plat.innerHTML = '';
+  if (!cur.id || !index[cur.id]) return;
+  const stages = index[cur.id].stages, nutaku = isNutaku(cur.stage);
+  const bases = [...new Set(stages.map(baseOf))].filter(b => /^\d+$/.test(b)).sort((a, b) => a - b);
+  const go = s => { if (s !== cur.stage) { keepSkin(); cur.stage = s; renderStages(); load(); } };
+  for (const b of bases) {
+    const target = nutaku && stages.includes(b + '_nutaku') ? b + '_nutaku' : b;
+    const btn = document.createElement('button');
+    btn.title = `Prefab ${target}`;
+    btn.className = baseOf(cur.stage) === b ? '' : 'dim';
+    btn.appendChild(icon(UI.hanger, 'Outfit'));
+    btn.appendChild(Object.assign(document.createElement('sup'), { textContent: Number(b) + 1 }));
+    btn.onclick = () => go(target);
+    rail.appendChild(btn);
+  }
+  const skins = cur.skins || [];
+  if (skins.length > 1) {
+    const btn = document.createElement('button');
+    btn.title = 'Next skin';
+    btn.appendChild(icon(UI.skin, 'Skin'));
+    btn.onclick = () => {
+      const now = player && player.skeleton && player.skeleton.skin ? player.skeleton.skin.name : skins[0];
+      const next = skins[(skins.indexOf(now) + 1) % skins.length];
+      const b = [...$('skins').querySelectorAll('button')].find(x => x.textContent === next);
+      if (b) b.click();
+    };
+    rail.appendChild(btn);
+  }
+  plat.hidden = !stages.some(isNutaku);
+  if (!plat.hidden) {
+    for (const [name, nut] of [['erolabs', false], ['nutaku', true]]) {
+      const target = nut ? (stages.includes(baseOf(cur.stage) + '_nutaku') ? baseOf(cur.stage) + '_nutaku' : null) : baseOf(cur.stage);
+      const btn = document.createElement('button');
+      btn.title = name === 'erolabs' ? 'EROLABS version' : 'Nutaku version';
+      btn.className = nut === nutaku ? 'on' : '';
+      btn.disabled = !target;
+      btn.appendChild(icon(UI[name], name === 'erolabs' ? 'EROLABS' : 'Nutaku'));
+      btn.onclick = () => target && go(target);
+      plat.appendChild(btn);
+    }
+  }
+}
+
+function renderStages() {
+  const box = $('stages');
+  box.innerHTML = '';
+  for (const s of index[cur.id].stages) {
+    const b = document.createElement('button');
+    b.textContent = s;   // prefab cb<id>_<s>
+    b.title = `cb${cur.id}_${s}`;
+    b.className = s === cur.stage ? 'on' : '';
+    b.onclick = () => { keepSkin(); cur.stage = s; renderStages(); load(); };
+    box.appendChild(b);
+  }
+  renderRail();
+}
+
+fetch(ASSETS + 'models/interactive.json').then(r => r.ok ? r.json() : null).then(d => { if (d) { touch = d; if (cur.id) renderLines(); } }).catch(() => {});
+fetch(ASSETS + 'models/index.json').then(r => r.json()).then(data => {
+  // Older index format: {id: [stages]}
+  for (const [id, v] of Object.entries(data)) index[id] = Array.isArray(v) ? { stages: v } : v;
+  // Character list: a scrollable list of buttons, filtered by the search box.
+  const list = $('char');
+  const label = id => index[id].name ? `${id} ${index[id].name}` : id;
+  const fill = () => {
+    const q = $('search').value.trim().toLowerCase();
+    list.innerHTML = '';
+    for (const id of Object.keys(index)) {
+      if (q && !label(id).toLowerCase().includes(q)) continue;
+      const b = document.createElement('button');
+      b.dataset.id = id;
+      b.title = label(id);
+      b.setAttribute('role', 'option');
+      b.append(Object.assign(document.createElement('span'), { className: 'id', textContent: id }), index[id].name || '');
+      b.onclick = () => pickChar(id);
+      list.appendChild(b);
+    }
+    markChar();
+  };
+  const markChar = () => {
+    for (const b of list.children) { const on = b.dataset.id === cur.id; b.classList.toggle('on', on); b.setAttribute('aria-selected', on); }
+  };
+  const want = new URLSearchParams(location.search).get('id');
+  cur.id = index[want] ? want : Object.keys(index)[0];
+  fill();
+  $('search').oninput = fill;
+  // Scroll the current character into view whenever the menu opens.
+  new MutationObserver(() => { if (!$('side').hidden) { const b = list.querySelector('.on'); if (b) b.scrollIntoView({ block: 'center' }); } })
+    .observe($('side'), { attributes: true, attributeFilter: ['hidden'] });
+  const pickChar = id => {
+    cur.id = id;
+    markChar();
+    cur.resume = null;
+    const st = index[cur.id].stages;
+    if (!st.includes(cur.stage)) cur.stage = st[0];
+    history.replaceState(null, '', '?id=' + cur.id);
+    view.zoom = 1; view.x = 0; view.y = 0;
+    renderStages(); load();
+  };
+  $('bgc').oninput = () => { if (player) player.config.backgroundColor = $('bgc').value + 'ff'; };
+  setupStage();
+  const setMenu = open => { $('side').hidden = !open; $('menu').classList.toggle('on', open); $('menu').setAttribute('aria-expanded', open); };
+  $('menu').onclick = () => setMenu($('side').hidden);
+  // A tap anywhere outside the panel closes it (and does nothing else).
+  document.addEventListener('pointerdown', e => {
+    if (!$('side').hidden && !e.target.closest('#side, #menu')) { setMenu(false); e.stopPropagation(); e.preventDefault(); }
+  }, true);
+  renderStages();
+  load();
+});
+</script>
+</body>
+</html>
