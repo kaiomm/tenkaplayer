@@ -8,6 +8,8 @@
 <style>
   :root { --bg: #1b1d22; --panel: #24272e; --text: #e6e6e6; --muted: #9aa0aa; --accent: #e8a33d; }
   * { box-sizing: border-box; }
+  /* The page never scrolls (it fills the window, also in TenkaPlanner's iframe); the menu panel scrolls on its own. */
+  html, body { overflow: hidden; overscroll-behavior: none; }
   body { margin: 0; background: var(--bg); color: var(--text); font: 14px system-ui, sans-serif; display: flex; height: 100vh; height: 100dvh; }
   /* The settings panel opens over the stage from the menu button at the bottom left. */
   aside { position: fixed; left: 14px; bottom: 74px; width: 276px; max-height: calc(100vh - 88px); max-height: calc(100dvh - 88px); z-index: 3;
