@@ -343,9 +343,9 @@ function chestZones() {
 // ---- Touch reactions (Interactive table, see extract_touch.py) ----
 // Each tap zone Touch_NN has a pool of reactions with trigger NN; a tap picks one at random. A reaction
 // plays its animation (3 Hit, 4 Idle, N Act_N) then its next one, shows expression Emo_<emo>, plays the
-// voice and shows the line, then everything goes back to the chosen animation. Like the game, it uses the
-// AVG_ version of Hit and Idle when there is one: those carry any expression, while Hit and Idle animate
-// the face for their own (10008's "Hagh..." is Emo_06 with closed eyes on AVG_Hit, open eyes on Hit).
+// voice and shows the line, then everything goes back to the chosen animation. Like the game, the body
+// animation keeps moving the face (its deforms) but no longer switches face layers: 10008's Hit closes
+// Emo_06's eyes for "Hagh...", and with Hit's layer switches Emo_06 would be reset to its open eyes.
 // Triggers 98, 99 and 100 are not taps; they get buttons under Lines.
 function reactionsFor(id) { return (touch.chars[id] || {}).entries || []; }
 function triggerOf(z) { const m = z.name.match(/(\d+)$/); return m ? Number(m[1]) : null; }
@@ -365,16 +365,25 @@ function react(e) {
   if (!e || !player || !player.skeleton) return;
   stopReaction();
   const st = player.animationState, data = player.skeleton.data;
-  const has = n => !n ? null : data.findAnimation('AVG_' + n) ? 'AVG_' + n : data.findAnimation(n) ? n : null;
+  const has = n => n && data.findAnimation(n) ? n : null;
   const a = has(animName(e.anim)), n = has(animName(e.next));
   const body = st.getCurrent(0) && st.getCurrent(0).animation.name;
-  if (a && !(a === body && a === n)) {          // Idle while Idle keeps going instead of restarting
-    st.setAnimation(0, a, a === n);
-    if (n && n !== a) st.addAnimation(0, n, true, 0).listener = { start: () => { if (player.animationState === st) applyGroups(); } };
-  } else if (n && n !== body) st.setAnimation(0, n, true);
+  const emo = 'Emo_' + String(e.emo).padStart(2, '0');
+  const pick = groups[0] && groups[0].options.find(o => o.label === emo);
+  const faceSlots = new Set(pick ? pick.anim.timelines.filter(t => t instanceof TK.AttachmentTimeline).map(t => t.slotIndex) : []);
+  const withFace = name => {
+    const an = data.findAnimation(name);
+    if (!faceSlots.size) return an;
+    return new TK.Animation(an.name, an.timelines.filter(t => !(t instanceof TK.AttachmentTimeline && faceSlots.has(t.slotIndex))), an.duration);
+  };
+  if (a && a === body && a === n) keepTime(st, withFace(a));   // Idle while Idle keeps going instead of restarting
+  else if (a) {
+    st.setAnimationWith(0, withFace(a), a === n);
+    if (n && n !== a) st.addAnimationWith(0, withFace(n), true, 0).listener = { start: () => { if (player.animationState === st) applyGroups(); } };
+  } else if (n) n === body ? keepTime(st, withFace(n)) : st.setAnimationWith(0, withFace(n), true);
   const text = lineText(e), secs = touch.voices[e.voice];
   const dur = secs ? Math.max(2.5, secs + 0.6) : Math.max(2.5, 1.5 + text.length * 0.06);
-  reaction = { e, emo: 'Emo_' + String(e.emo).padStart(2, '0'), timer: setTimeout(endReaction, dur * 1000) };
+  reaction = { e, emo, timer: setTimeout(endReaction, dur * 1000) };
   if ($('voice').checked && e.voice) {
     reaction.audio = new Audio(`${ASSETS}voices/se${e.voice}_jp.ogg` + version((touch.voiceVersions || {})[e.voice]));
     reaction.audio.play().catch(() => {});
@@ -397,8 +406,18 @@ function endReaction() {
   stopReaction();
   if (!player || !player.skeleton) return;
   const st = player.animationState, cur0 = st.getCurrent(0);
-  if (cur.anim && (!cur0 || cur0.animation.name !== cur.anim)) st.setAnimation(0, cur.anim, true);
+  const chosen = cur.anim && player.skeleton.data.findAnimation(cur.anim);
+  if (chosen && (!cur0 || cur0.animation !== chosen)) {
+    if (cur0 && cur0.animation.name === cur.anim) keepTime(st, chosen);   // back to the full Idle, same frame
+    else st.setAnimation(0, cur.anim, true);
+  }
   applyGroups();
+}
+
+// Swaps track 0 to another version of the same looping animation without restarting it.
+function keepTime(st, anim) {
+  const t = st.getCurrent(0) ? st.getCurrent(0).trackTime : 0;
+  st.setAnimationWith(0, anim, true).trackTime = t;
 }
 
 // The zone under a point: the smallest one, since the body zone also covers the chest and the head.
