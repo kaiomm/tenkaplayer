@@ -188,7 +188,7 @@ function load() {
 // Show cur.stage in the current player. Until it is ready the previous prefab keeps playing.
 function showStage() {
   const p = player, s = cur.stage, m = stageModel(s);
-  $('msg').textContent = m.base;
+  $('msg').textContent = '';   // only errors show here
   Promise.all([p.show(m), zonesFor(m)]).then(([shown, z]) => {
     if (!shown || p !== player || s !== cur.stage) return;   // a newer prefab or character replaced this one
     stopReaction();
@@ -925,9 +925,9 @@ fetch(ASSETS + 'models/index.json').then(r => r.json()).then(data => {
   setupStage();
   const setMenu = open => { $('side').hidden = !open; $('menu').classList.toggle('on', open); $('menu').setAttribute('aria-expanded', open); };
   $('menu').onclick = () => setMenu($('side').hidden);
-  // A tap anywhere outside the panel closes it (and does nothing else).
+  // On touch screens a tap anywhere outside the panel closes it (and does nothing else); with a mouse it stays open.
   document.addEventListener('pointerdown', e => {
-    if (!$('side').hidden && !e.target.closest('#side, #menu')) { setMenu(false); e.stopPropagation(); e.preventDefault(); }
+    if (e.pointerType !== 'mouse' && !$('side').hidden && !e.target.closest('#side, #menu')) { setMenu(false); e.stopPropagation(); e.preventDefault(); }
   }, true);
   renderStages();
   load();
