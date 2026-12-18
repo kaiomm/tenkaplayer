@@ -81,7 +81,7 @@
 <div id="stage"><div id="player"></div><canvas id="zones"></canvas><div id="rail"></div><div id="platform" hidden></div><button id="menu" title="Settings" aria-label="Settings" aria-expanded="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button><div id="dialog" hidden><div class="who"></div><div class="text"></div></div></div>
 <script>
 const $ = id => document.getElementById(id);
-// Where models/, voices/ and ui/ are served from (URL ending in /). Locally they sit in assets/
+// Where models/ and voices/ are served from (URL ending in /). Locally they sit in assets/
 // (gitignored); anywhere else the page reads them from ASSET_HOST. ?assets=<url/> overrides both.
 const ASSET_HOST = 'https://assets.tenkaplanner.com/';   // Cloudflare R2 bucket tenkaplayer-assets
 const LOCAL = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname) || location.protocol === 'file:';
@@ -645,13 +645,13 @@ function renderSkins(names, active) {
   if (active) setSkin(active);
 }
 
-// Icons from the game's uis bundle (assets/ui/, see its README.txt); text stands in if a file is missing.
+// Icons from the game's uis bundle (ui/, see its README.txt); text stands in if a file is missing.
 // The game has a single hanger sprite: the 1/2/3 are drawn on top and the unselected ones dimmed.
 const UI = {
-  hanger: ASSETS + 'ui/UIbtn_056.png',
-  skin: ASSETS + 'ui/UIbtn_057.png',
-  erolabs: ASSETS + 'ui/UIbtn_075_11.png',
-  nutaku: ASSETS + 'ui/UIbtn_075_13.png',
+  hanger: 'ui/UIbtn_056.webp',
+  skin: 'ui/UIbtn_057.webp',
+  erolabs: 'ui/UIbtn_075_11.webp',
+  nutaku: 'ui/UIbtn_075_13.webp',
 };
 function icon(src, text) {
   const img = new Image();
