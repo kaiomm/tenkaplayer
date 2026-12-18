@@ -305,9 +305,23 @@ function fitToZones() {
   const v = player.currentViewport;
   player.zonesFitted = true;   // once per character: the camera stays put when the outfit changes
   if (v && y1 - y0 > 1.5 * v.height) { player.fitBox = null; return; }
-  const pad = 0.03 * (y1 - y0);
-  player.fitBox = { x: x0 - pad, y: y0 - pad, width: x1 - x0 + 2 * pad, height: y1 - y0 + 2 * pad };
+  // The game places each prefab's skeleton with its own offset and scale (index.json "pose"), so that all
+  // characters share one frame, centred at x = 0. Work in that frame: the zones, centred where the game
+  // centres characters, and in height whatever of the model lies inside the frame (10109's legs and chair are
+  // below her zones; effects far out stay out). The width stays the zones': phones fit it too.
+  const [px, py, sx, sy] = (index[cur.id].pose || {})[cur.stage] || [0, 0, 1, 1];
+  const rootX = x => x * sx + px, rootY = y => y * sy + py;
+  let X0 = Math.min(rootX(x0), rootX(x1)), X1 = Math.max(rootX(x0), rootX(x1)), Y0 = rootY(y0), Y1 = rootY(y1);
+  if (v) {
+    const by = [rootY(v.y), rootY(v.y + v.height)];
+    Y0 = Math.min(Y0, Math.max(GAME_FRAME.y0, by[0])); Y1 = Math.max(Y1, Math.min(GAME_FRAME.y1, by[1]));
+  }
+  const pad = 0.03 * (Y1 - Y0), half = Math.max(-X0, X1) + pad;
+  const X = [(-half - px) / sx, (half - px) / sx].sort((a, b) => a - b);
+  player.fitBox = { x: X[0], y: (Y0 - pad - py) / sy, width: X[1] - X[0], height: (Y1 - Y0 + 2 * pad) / sy };
 }
+// The shared frame: a little past where the usual character's model ends (330 characters, Idle).
+const GAME_FRAME = { y0: -2450, y1: 1500 };
 
 function inside(poly, x, y) {
   let inn = false;
