@@ -73,7 +73,7 @@
   <label>Background <input type="color" id="bgc" value="#1b1d22"></label>
   <label>Animation <div id="anims"></div></label>
   <label><span><input type="checkbox" id="showZones"> Show touch zones</span></label>
-  <label>Lines <select id="lang"><option value="en">English</option><option value="jp">Japanese</option><option value="kr">Korean</option><option value="sc">Chinese (simplified)</option><option value="tc">Chinese (traditional)</option></select>
+  <label>Language <select id="lang"><option value="en">English</option><option value="jp">日本語</option><option value="ko">한국어</option><option value="sc">简体中文</option><option value="tc">繁體中文</option></select>
     <span><input type="checkbox" id="voice" checked> Voice</span>
     <div id="lines"></div></label>
   <div id="msg"></div>
@@ -87,6 +87,27 @@ const ASSET_HOST = 'https://assets.tenkaplanner.com/';   // Cloudflare R2 bucket
 const LOCAL = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname) || location.protocol === 'file:';
 const ASSETS = new URLSearchParams(location.search).get('assets') || (LOCAL ? 'assets/' : ASSET_HOST);
 const version = v => v ? '?v=' + v : '';
+
+// Language for names and lines, with TenkaPlanner's codes (en, ko, jp, sc, tc): ?lang= first, then the
+// last one picked here, then the browser's, then English. interactive.json keys Korean as "kr".
+const LANGS = ['en', 'ko', 'jp', 'sc', 'tc'];
+const HTML_LANG = { en: 'en', ko: 'ko', jp: 'ja', sc: 'zh-Hans', tc: 'zh-Hant' };
+const normLang = l => { l = String(l || '').toLowerCase(); l = { kr: 'ko', ja: 'jp' }[l] || l; return LANGS.includes(l) ? l : null; };
+const browserLang = () => {
+  for (const l of navigator.languages || [navigator.language]) {
+    const s = String(l || '').toLowerCase();
+    if (s.startsWith('zh')) return /hant|tw|hk|mo/.test(s) ? 'tc' : 'sc';
+    const m = normLang(s.split('-')[0]);
+    if (m) return m;
+  }
+  return 'en';
+};
+const stored = () => { try { return localStorage.getItem('tenkaplayer.lang'); } catch (e) { return null; } };
+let lang = normLang(new URLSearchParams(location.search).get('lang')) || normLang(stored()) || browserLang();
+document.documentElement.lang = HTML_LANG[lang];
+// Change one query parameter in the address bar, keeping the others (?lang=, ?assets=).
+const setParam = (k, v) => { const q = new URLSearchParams(location.search); q.set(k, v); history.replaceState(null, '', '?' + q); };
+const nameOf = id => (index[id] && ((index[id].names || {})[lang] || index[id].name)) || '';
 let index = {}, cur = { id: null, stage: '0', face: {}, anim: null }, player = null;
 let view = { zoom: 1, x: 0, y: 0 };   // user zoom and pan, applied by the patched player each frame
 let zones = [];                        // the prefab's tap zones, from <id>_<variant>.touch.json
@@ -255,7 +276,7 @@ function triggerOf(z) { const m = z.name.match(/(\d+)$/); return m ? Number(m[1]
 function animName(code) { return code === 3 ? 'Hit' : code === 4 ? 'Idle' : code >= 11 ? 'Act_' + code : null; }
 function lineText(e) {
   const t = touch.lines[e.line] || {};
-  return t[$('lang').value] || t.en || '';
+  return t[lang === 'ko' ? 'kr' : lang] || t.en || '';
 }
 
 function pickFrom(pool) {
@@ -282,7 +303,7 @@ function react(e) {
     reaction.audio = new Audio(`${ASSETS}voices/se${e.voice}_jp.ogg` + version((touch.voiceVersions || {})[e.voice]));
     reaction.audio.play().catch(() => {});
   }
-  $('dialog').querySelector('.who').textContent = (index[cur.id] && index[cur.id].name) || cur.id;
+  $('dialog').querySelector('.who').textContent = nameOf(cur.id) || cur.id;
   $('dialog').querySelector('.text').textContent = text;
   $('dialog').hidden = !text;
   applyGroups();
@@ -743,17 +764,19 @@ fetch(ASSETS + 'models/index.json').then(r => r.json()).then(data => {
   for (const [id, v] of Object.entries(data)) index[id] = Array.isArray(v) ? { stages: v } : v;
   // Character list: a scrollable list of buttons, filtered by the search box.
   const list = $('char');
-  const label = id => index[id].name ? `${id} ${index[id].name}` : id;
+  const label = id => nameOf(id) ? `${id} ${nameOf(id)}` : id;
+  // Search matches the id and the name in any language.
+  const haystack = id => [id, index[id].name || '', ...Object.values(index[id].names || {})].join('\n').toLowerCase();
   const fill = () => {
     const q = $('search').value.trim().toLowerCase();
     list.innerHTML = '';
     for (const id of Object.keys(index)) {
-      if (q && !label(id).toLowerCase().includes(q)) continue;
+      if (q && !haystack(id).includes(q)) continue;
       const b = document.createElement('button');
       b.dataset.id = id;
       b.title = label(id);
       b.setAttribute('role', 'option');
-      b.append(Object.assign(document.createElement('span'), { className: 'id', textContent: id }), index[id].name || '');
+      b.append(Object.assign(document.createElement('span'), { className: 'id', textContent: id }), nameOf(id));
       b.onclick = () => pickChar(id);
       list.appendChild(b);
     }
@@ -766,6 +789,19 @@ fetch(ASSETS + 'models/index.json').then(r => r.json()).then(data => {
   cur.id = index[want] ? want : Object.keys(index)[0];
   fill();
   $('search').oninput = fill;
+  // Language: names in the list and dialog, and the lines.
+  $('lang').value = lang;
+  $('lang').onchange = () => {
+    lang = $('lang').value;
+    try { localStorage.setItem('tenkaplayer.lang', lang); } catch (e) {}
+    document.documentElement.lang = HTML_LANG[lang];
+    if (new URLSearchParams(location.search).has('lang')) setParam('lang', lang);   // so a reload keeps it
+    fill();
+    if (!$('dialog').hidden) {   // a reaction on screen switches language too
+      $('dialog').querySelector('.who').textContent = nameOf(cur.id) || cur.id;
+      if (reaction && reaction.e) $('dialog').querySelector('.text').textContent = lineText(reaction.e);
+    }
+  };
   // Scroll the current character into view whenever the menu opens.
   new MutationObserver(() => { if (!$('side').hidden) { const b = list.querySelector('.on'); if (b) b.scrollIntoView({ block: 'center' }); } })
     .observe($('side'), { attributes: true, attributeFilter: ['hidden'] });
@@ -775,7 +811,7 @@ fetch(ASSETS + 'models/index.json').then(r => r.json()).then(data => {
     cur.resume = null;
     const st = index[cur.id].stages;
     if (!st.includes(cur.stage)) cur.stage = st[0];
-    history.replaceState(null, '', '?id=' + cur.id);
+    setParam('id', cur.id);
     view.zoom = 1; view.x = 0; view.y = 0;
     renderStages(); load();
   };
