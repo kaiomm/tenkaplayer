@@ -83,7 +83,7 @@
 const $ = id => document.getElementById(id);
 // Where models/, voices/ and ui/ are served from (URL ending in /). Locally they sit in assets/
 // (gitignored); anywhere else the page reads them from ASSET_HOST. ?assets=<url/> overrides both.
-const ASSET_HOST = 'assets/';   // TODO: the Cloudflare asset URL
+const ASSET_HOST = 'https://assets.tenkaplanner.com/';   // Cloudflare R2 bucket tenkaplayer-assets
 const LOCAL = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname) || location.protocol === 'file:';
 const ASSETS = new URLSearchParams(location.search).get('assets') || (LOCAL ? 'assets/' : ASSET_HOST);
 const version = v => v ? '?v=' + v : '';
