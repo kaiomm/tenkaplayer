@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>TenkaPlayer</title>
-<script src="tkspine.js?v=8"></script>
+<script src="tkspine.js?v=9"></script>
 <style>
   :root { --bg: #1b1d22; --panel: #24272e; --text: #e6e6e6; --muted: #9aa0aa; --accent: #e8a33d; }
   * { box-sizing: border-box; }
@@ -114,46 +114,80 @@ let zones = [];                        // the prefab's tap zones, from <id>_<var
 let touch = { chars: {}, lines: {}, voices: {} };   // models/interactive.json (extract_touch.py)
 let reaction = null;                   // the touch reaction playing now
 
-function load() {
-  if (player) { try { player.stopRendering(); } catch (e) {} }
-  const holder = $('player');
-  holder.replaceWith(Object.assign(document.createElement('div'), { id: 'player' }));
-  const base = `${ASSETS}models/${cur.id}/${cur.id}_${cur.stage}`;
-  const ver = version((index[cur.id].v || {})[cur.stage]);   // content hash from index.json, so the server can cache for good
-  $('msg').textContent = base;
-  zones = [];
-  stopReaction();
-  renderLines();
-  fetch(base + '.touch.json' + ver).then(r => r.ok ? r.json() : []).then(z => { if (base.endsWith(cur.id + '_' + cur.stage)) zones = z; }).catch(() => {});
-  player = new TK.Player('player', {
-    ...((index[cur.id].json || []).includes(cur.stage) ? { jsonUrl: base + '.json' + ver } : { skelUrl: base + '.skel' + ver }),
+// One player per character, holding all of its prefabs: switching outfits swaps a model that is already
+// loaded, so it is instant and keeps the frame. Prefabs of the other platform (EROLABS / Nutaku) load
+// when first shown, to keep GPU memory down (a character's prefabs take ~130 MB, up to ~450 MB).
+function stageModel(s) {
+  const base = `${ASSETS}models/${cur.id}/${cur.id}_${s}`;
+  const ver = version((index[cur.id].v || {})[s]);   // content hash from index.json, so the server can cache for good
+  return {
+    base, ver,
+    ...((index[cur.id].json || []).includes(s) ? { jsonUrl: base + '.json' + ver } : { skelUrl: base + '.skel' + ver }),
     atlasUrl: base + '.atlas' + ver,
     pageQuery: ver,   // the atlas pages get the same version
-    premultipliedAlpha: true,   // textures are premultiplied on upload (tkspine does this)
+  };
+}
+const zoneCache = new Map();   // model base URL -> Promise of its tap zones
+function zonesFor(m) {
+  if (!zoneCache.has(m.base)) zoneCache.set(m.base, fetch(m.base + '.touch.json' + m.ver).then(r => r.ok ? r.json() : []).catch(() => []));
+  return zoneCache.get(m.base);
+}
+
+// A new character: a new player (the old one frees its GPU memory), then the current prefab.
+function load() {
+  if (player) { try { player.stopRendering(); } catch (e) {} }
+  $('player').replaceWith(Object.assign(document.createElement('div'), { id: 'player' }));
+  zones = [];
+  player = new TK.Player('player', {
     backgroundColor: $('bgc').value + 'ff',
-    alpha: false,
-    showControls: false,        // no pause button, and a click on the canvas no longer pauses
     defaultMix: 0.08,           // the game's SkeletonDataAsset defaultMix
     fitHeight: true,            // fill the screen height
     viewport: { padLeft: '3%', padRight: '3%', padTop: '3%', padBottom: '3%' },
-    success: p => {
-      if (p !== player) return;   // a newer load replaced this one while it was loading
-      p.userView = view;
-      groups = faceGroups(p.skeleton.data);
-      const hidden = new Set(groups.flatMap(g => g.hides));
-      const names = p.skeleton.data.animations.map(a => a.name).filter(n => !hidden.has(n) && !/^edit\//i.test(n));   // Edit/* are the animators' working copies and tests
-      const resume = cur.resume; cur.resume = null;
-      const start = resume && names.includes(resume.anim) ? resume.anim : names.includes('Idle') ? 'Idle' : names[0];
-      renderAnims(names, start);
-      renderGroups();
-      const skins = p.skeleton.data.skins.map(s => s.name).filter(n => n !== 'default');
-      const want = cur.skin || 'Lv' + ((parseInt(cur.stage) || 0) + 1);
-      renderSkins(skins, skins.includes(want) ? want : skins[0]);
-      if (start) playAnim(start);
-      if (resume && start === resume.anim) resumeTracks(resume.times);
-    },
-    error: (p, msg) => { $('msg').textContent = msg; },
   });
+  player.userView = view;
+  showStage();
+}
+
+// Show cur.stage in the current player. Until it is ready the previous prefab keeps playing.
+function showStage() {
+  const p = player, s = cur.stage, m = stageModel(s);
+  $('msg').textContent = m.base;
+  Promise.all([p.show(m), zonesFor(m)]).then(([shown, z]) => {
+    if (!shown || p !== player || s !== cur.stage) return;   // a newer prefab or character replaced this one
+    stopReaction();
+    zones = z;
+    onShown(p);
+    preloadStages(p);
+  }).catch(err => { if (p === player) $('msg').textContent = String(err && err.message || err); });
+}
+
+// Load the character's other prefabs (this platform's) in the background, one at a time.
+async function preloadStages(p) {
+  if (p.preloading) return;
+  p.preloading = true;
+  const nutaku = isNutaku(cur.stage);
+  for (const s of index[cur.id].stages.filter(s => isNutaku(s) === nutaku)) {
+    if (p !== player) return;
+    const m = stageModel(s);
+    try { await Promise.all([p.prepare(m), zonesFor(m)]); } catch (e) {}   // a failed one loads again when shown
+  }
+  p.preloading = false;
+}
+
+function onShown(p) {
+  groups = faceGroups(p.skeleton.data);
+  const hidden = new Set(groups.flatMap(g => g.hides));
+  const names = p.skeleton.data.animations.map(a => a.name).filter(n => !hidden.has(n) && !/^edit\//i.test(n));   // Edit/* are the animators' working copies and tests
+  const resume = cur.resume; cur.resume = null;
+  const start = resume && names.includes(resume.anim) ? resume.anim : names.includes('Idle') ? 'Idle' : names[0];
+  renderAnims(names, start);
+  renderGroups();
+  renderLines();
+  const skins = p.skeleton.data.skins.map(s => s.name).filter(n => n !== 'default');
+  const want = cur.skin || 'Lv' + ((parseInt(cur.stage) || 0) + 1);
+  renderSkins(skins, skins.includes(want) ? want : skins[0]);
+  if (start) playAnim(start);
+  if (resume && start === resume.anim) resumeTracks(resume.times);
 }
 
 function renderAnims(names, active) {
@@ -220,9 +254,9 @@ function zonePolygon(z) {
 }
 
 // Fit and centre the view on the touch zones (body, chest, head) instead of the animation bounds, which
-// also count capes, weapons and effects. Measured once, on the first drawn frame, so the view stays still.
+// also count capes, weapons and effects. Measured once per character, on the first drawn frame, so the view stays still, also across outfits.
 function fitToZones() {
-  if (!player || player.fitBox || !zones.length || zones.fitSkipped || !player.lastCamera) return;
+  if (!player || player.zonesFitted || !zones.length || !player.lastCamera) return;
   let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
   for (const z of zones) for (const [x, y] of zonePolygon(z) || []) {
     x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y);
@@ -230,7 +264,8 @@ function fitToZones() {
   if (!(x1 > x0 && y1 > y0)) return;
   // Zones far bigger than the model (13013's airship has generic ones) are no guide: keep the animation bounds.
   const v = player.currentViewport;
-  if (v && y1 - y0 > 1.5 * v.height) { player.fitBox = null; zones.fitSkipped = true; return; }
+  player.zonesFitted = true;   // once per character: the camera stays put when the outfit changes
+  if (v && y1 - y0 > 1.5 * v.height) { player.fitBox = null; return; }
   const pad = 0.03 * (y1 - y0);
   player.fitBox = { x: x0 - pad, y: y0 - pad, width: x1 - x0 + 2 * pad, height: y1 - y0 + 2 * pad };
 }
@@ -705,7 +740,7 @@ function renderRail() {
   if (!cur.id || !index[cur.id]) return;
   const stages = index[cur.id].stages, nutaku = isNutaku(cur.stage);
   const bases = [...new Set(stages.map(baseOf))].filter(b => /^\d+$/.test(b)).sort((a, b) => a - b);
-  const go = s => { if (s !== cur.stage) { keepSkin(); cur.stage = s; renderStages(); load(); } };
+  const go = s => { if (s !== cur.stage) { keepSkin(); cur.stage = s; renderStages(); showStage(); } };
   for (const b of bases) {
     const target = nutaku && stages.includes(b + '_nutaku') ? b + '_nutaku' : b;
     const btn = document.createElement('button');
@@ -752,7 +787,7 @@ function renderStages() {
     b.textContent = s;   // prefab cb<id>_<s>
     b.title = `cb${cur.id}_${s}`;
     b.className = s === cur.stage ? 'on' : '';
-    b.onclick = () => { keepSkin(); cur.stage = s; renderStages(); load(); };
+    b.onclick = () => { keepSkin(); cur.stage = s; renderStages(); showStage(); };
     box.appendChild(b);
   }
   renderRail();

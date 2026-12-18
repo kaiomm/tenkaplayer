@@ -2585,9 +2585,12 @@ function makeTexture(gl, image) {
 
 // ---------------------------------------------------------------- Player
 //
-// new TK.Player(container, config) loads a skeleton and plays it in a canvas filling the container.
-// config: skelUrl | jsonUrl, atlasUrl, backgroundColor ('rrggbbaa'), defaultMix, fitHeight,
-//         viewport.pad{Left,Right,Top,Bottom} ('3%'), success(player), error(player, message).
+// new TK.Player(container, config) plays skeletons in a canvas filling the container.
+// config: backgroundColor ('rrggbbaa'), defaultMix, fitHeight, viewport.pad{Left,Right,Top,Bottom} ('3%'),
+//         and optionally a model to show right away: skelUrl | jsonUrl, atlasUrl, pageQuery (appended to the
+//         atlas page URLs), with success(player) and error(player, message).
+// Several models can live in one player: prepare(model) loads one (atlas, textures, skeleton data) without
+// showing it, and show(model) swaps it in once it is ready, keeping the current one on screen until then.
 // The page may set: userView {zoom, x, y} (on top of the fitted view) and fitBox {x, y, width, height}
 // (fit this world box instead of the animation's bounds). It reads lastCamera {zoom, x, y}
 // (zoom = world units per CSS pixel) and currentViewport (the animation's bounds).
@@ -2604,13 +2607,17 @@ class Player {
     this.skeleton = null; this.animationState = null; this.loaded = false;
     this.currentViewport = null; this.fitBox = null; this.userView = null; this.lastCamera = null;
     this.stopped = false; this.last = 0;
-    this.load().then(() => {
-      this.loaded = true;
-      if (config.success) config.success(this);
-    }).catch(err => {
-      console.error(err);
-      if (config.error) config.error(this, String(err && err.message || err));
-    });
+    this.models = new Map();   // atlas URL -> Promise of { atlas, data }
+    this.showing = null;       // the latest show() call; an older one that finishes later is dropped
+    this.renderer = this.gl ? new Renderer(this.gl) : null;
+    if (config.atlasUrl) {
+      this.show(config).then(shown => {
+        if (shown && config.success) config.success(this);
+      }).catch(err => {
+        console.error(err);
+        if (config.error) config.error(this, String(err && err.message || err));
+      });
+    }
     const frame = now => {
       if (this.stopped) return;
       requestAnimationFrame(frame);
@@ -2618,8 +2625,35 @@ class Player {
     };
     requestAnimationFrame(frame);
   }
-  async load() {
-    const c = this.config, gl = this.gl;
+  // Load a model into this player's GL context without showing it. Cached, so it loads once.
+  prepare(m) {
+    const key = m.atlasUrl;
+    if (!this.models.has(key)) {
+      const loading = this.loadModel(m);
+      loading.catch(() => { if (this.models.get(key) === loading) this.models.delete(key); });   // a failed load may be retried
+      this.models.set(key, loading);
+    }
+    return this.models.get(key);
+  }
+
+  // Show a model: load it if needed, then swap it in with a fresh skeleton and animation state. The page
+  // sets an animation right after (until then nothing is drawn). Resolves true when this model is now
+  // shown, false when a later show() (or stopRendering) superseded it.
+  async show(m) {
+    const token = this.showing = {};
+    const model = await this.prepare(m);
+    if (this.showing !== token || this.stopped) return false;
+    this.atlas = model.atlas;
+    this.skeleton = new Skeleton(model.data);
+    this.skeleton.setToSetupPose();   // no skin yet: attachments come from the default skin until the page picks one
+    this.animationState = new AnimationState(model.data, this.config.defaultMix || 0);
+    this.currentViewport = null;
+    this.loaded = true;
+    return true;
+  }
+
+  async loadModel(c) {
+    const gl = this.gl;
     if (!gl) throw new Error('WebGL is not available');
     const get = async (url, kind) => {
       const r = await fetch(url);
@@ -2642,11 +2676,7 @@ class Player {
     const loader = new AtlasLoader(atlas);
     const data = c.jsonUrl ? readJson(await get(c.jsonUrl, 'text'), loader) : readSkel(await get(c.skelUrl, 'bytes'), loader);
     if (loader.missing.length) console.warn('tkspine: regions missing from the atlas:', loader.missing);
-    this.atlas = atlas;
-    this.renderer = new Renderer(gl);
-    this.skeleton = new Skeleton(data);
-    this.skeleton.setToSetupPose();   // no skin yet: attachments come from the default skin until the page picks one
-    this.animationState = new AnimationState(data, c.defaultMix || 0);
+    return { atlas, data };
   }
 
   // Play an animation on track 0 from the setup pose, and measure its bounds for the fit.
@@ -2681,7 +2711,12 @@ class Player {
     return v;
   }
 
-  stopRendering() { this.stopped = true; }
+  // Stop drawing and free the GPU memory of every model loaded here (the player can't be used again).
+  stopRendering() {
+    this.stopped = true;
+    const lose = this.gl && this.gl.getExtension('WEBGL_lose_context');
+    if (lose) lose.loseContext();
+  }
 
   drawFrame(now) {
     const delta = this.last ? Math.min(0.1, (now - this.last) / 1000) : 0;
