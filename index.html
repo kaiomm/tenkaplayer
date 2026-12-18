@@ -306,12 +306,12 @@ function fitToZones() {
   // The game places each prefab's skeleton with its own offset and scale (index.json "pose"), so that all
   // characters share one frame, and films that frame with one camera (UI_SpineChar's SpineCam, at y = -264)
   // for a 1242 x 2688 portrait screen. Whatever sticks out stays out (10109's shoes, 10209's moon).
-  // The height, 3290 units, is the game's default zoom, fitted on screenshots of 10008 (3346) and 10209 (3232).
+  // The height, 3400 units, is the game's default zoom, matched on screenshots of 10008, 10109 and 10209.
   const [px, py, sx, sy] = poseOf(cur.id, cur.stage), ax = Math.abs(sx);   // x < 0 is mirrored (skeleton.scaleX)
   const h = GAME_FRAME.height, w = h * GAME_FRAME.aspect;
   player.fitBox = { x: (-w / 2 - px) / ax, y: (GAME_FRAME.cy - h / 2 - py) / sy, width: w / ax, height: h / sy };
 }
-const GAME_FRAME = { cy: -264, height: 3290, aspect: 1242 / 2688 };
+const GAME_FRAME = { cy: -264, height: 3400, aspect: 1242 / 2688 };
 const poseOf = (id, stage) => ((index[id] && index[id].pose) || {})[stage] || [0, 0, 1, 1];
 // The previous or next character of the list (as filtered by the search box), wrapping around.
 function stepChar(d) {
