@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>TenkaPlayer</title>
-<script src="tkspine.js?v=9"></script>
+<script src="tkspine.js?v=11"></script>
 <style>
   :root { --bg: #1b1d22; --panel: #24272e; --text: #e6e6e6; --muted: #9aa0aa; --accent: #e8a33d; }
   * { box-sizing: border-box; }
@@ -127,6 +127,9 @@ function stageModel(s) {
     pageQuery: ver,   // the atlas pages get the same version
   };
 }
+// Set once the browser has dropped a GL context in this visit (most likely GPU memory pressure): from
+// then on only the prefab on screen is kept, and the others load when picked, as before preloading.
+let lean = false;
 const zoneCache = new Map();   // model base URL -> Promise of its tap zones
 function zonesFor(m) {
   if (!zoneCache.has(m.base)) zoneCache.set(m.base, fetch(m.base + '.touch.json' + m.ver).then(r => r.ok ? r.json() : []).catch(() => []));
@@ -143,6 +146,7 @@ function load() {
     defaultMix: 0.08,           // the game's SkeletonDataAsset defaultMix
     fitHeight: true,            // fill the screen height
     viewport: { padLeft: '3%', padRight: '3%', padTop: '3%', padBottom: '3%' },
+    contextLost: () => { lean = true; },   // the player drops the preloaded prefabs and recovers by itself
   });
   player.userView = view;
   showStage();
@@ -157,17 +161,17 @@ function showStage() {
     stopReaction();
     zones = z;
     onShown(p);
-    preloadStages(p);
+    if (lean) p.dropOthers(); else preloadStages(p);
   }).catch(err => { if (p === player) $('msg').textContent = String(err && err.message || err); });
 }
 
 // Load the character's other prefabs (this platform's) in the background, one at a time.
 async function preloadStages(p) {
-  if (p.preloading) return;
+  if (p.preloading || lean) return;
   p.preloading = true;
   const nutaku = isNutaku(cur.stage);
   for (const s of index[cur.id].stages.filter(s => isNutaku(s) === nutaku)) {
-    if (p !== player) return;
+    if (p !== player || lean) break;
     const m = stageModel(s);
     try { await Promise.all([p.prepare(m), zonesFor(m)]); } catch (e) {}   // a failed one loads again when shown
   }

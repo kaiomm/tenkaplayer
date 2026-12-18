@@ -2599,17 +2599,15 @@ class Player {
   constructor(container, config) {
     if (typeof container === 'string') container = document.getElementById(container);
     this.container = container; this.config = config;
-    this.canvas = document.createElement('canvas');
-    this.canvas.style.cssText = 'width:100%;height:100%;display:block';
-    container.appendChild(this.canvas);
-    const opts = { alpha: !!config.alpha, premultipliedAlpha: true, antialias: true };
-    this.gl = this.canvas.getContext('webgl2', opts) || this.canvas.getContext('webgl', opts);
     this.skeleton = null; this.animationState = null; this.loaded = false;
     this.currentViewport = null; this.fitBox = null; this.userView = null; this.lastCamera = null;
     this.stopped = false; this.last = 0;
-    this.models = new Map();   // atlas URL -> Promise of { atlas, data }
+    this.models = new Map();   // atlas URL -> Promise of { atlas, data, gen }
     this.showing = null;       // the latest show() call; an older one that finishes later is dropped
-    this.renderer = this.gl ? new Renderer(this.gl) : null;
+    this.shown = null;         // the model on screen
+    this.gen = 0;              // GL context generation: textures made in an older one are gone
+    this.contextLost = false;
+    this.newCanvas();
     if (config.atlasUrl) {
       this.show(config).then(shown => {
         if (shown && config.success) config.success(this);
@@ -2625,15 +2623,82 @@ class Player {
     };
     requestAnimationFrame(frame);
   }
+  // A canvas with a GL context. The browser may drop the context (GPU memory pressure, a GPU reset, a
+  // phone app switch): drawing pauses, the preloaded models are dropped (their textures went with the
+  // context), and once the browser restores it, or after 2 s on a new canvas if it doesn't, the model on
+  // screen gets its textures again. config.contextLost(player) / contextRestored(player) let the page react.
+  newCanvas() {
+    const old = this.canvas;
+    const cv = this.canvas = document.createElement('canvas');
+    cv.style.cssText = 'width:100%;height:100%;display:block';
+    if (old && old.parentNode) old.replaceWith(cv); else this.container.appendChild(cv);
+    const opts = { alpha: !!this.config.alpha, premultipliedAlpha: true, antialias: true };
+    this.gl = cv.getContext('webgl2', opts) || cv.getContext('webgl', opts);
+    this.gen++;
+    this.renderer = this.gl && !this.gl.isContextLost() ? new Renderer(this.gl) : null;
+    cv.addEventListener('webglcontextlost', e => {
+      e.preventDefault();   // without this the browser never restores the context
+      if (this.stopped || cv !== this.canvas) return;
+      this.contextLost = true;
+      this.renderer = null;
+      for (const key of [...this.models.keys()]) if (!this.shown || key !== this.shown.key) this.models.delete(key);
+      clearTimeout(this.restoreTimer);
+      this.restoreTimer = setTimeout(() => { if (this.contextLost && !this.stopped) this.restore(true); }, 2000);
+      if (this.config.contextLost) this.config.contextLost(this);
+    });
+    cv.addEventListener('webglcontextrestored', () => {
+      if (!this.stopped && cv === this.canvas) this.restore(false);
+    });
+  }
+
+  async restore(replaceCanvas) {
+    clearTimeout(this.restoreTimer);
+    if (replaceCanvas) this.newCanvas();
+    else { this.gen++; this.renderer = new Renderer(this.gl); }
+    if (this.gl.isContextLost()) return;   // still lost: wait for the next restore event
+    this.contextLost = false;
+    try {
+      if (this.shown) await this.upload(this.shown);
+    } catch (e) { console.error(e); }
+    if (this.config.contextRestored && !this.stopped) this.config.contextRestored(this);
+  }
+
+  // (Re)make a model's textures in the current context, from its page images (the HTTP cache has them).
+  async upload(model) {
+    const gen = this.gen, gl = this.gl;
+    await Promise.all(model.atlas.pages.map(p => new Promise((resolve, reject) => {
+      const img = new Image();
+      img.crossOrigin = 'anonymous';   // textures may come from another origin (the asset server); WebGL needs CORS
+      img.onload = () => {
+        if (!p.width) { p.width = img.width; p.height = img.height; }
+        if (this.gen === gen) p.texture = makeTexture(gl, img);
+        resolve();
+      };
+      img.onerror = () => reject(new Error('Could not load ' + p.url));
+      img.src = p.url;
+    })));
+    model.gen = this.gen === gen && !gl.isContextLost() ? gen : -1;   // -1: lost meanwhile, upload again when shown
+  }
+
   // Load a model into this player's GL context without showing it. Cached, so it loads once.
   prepare(m) {
     const key = m.atlasUrl;
     if (!this.models.has(key)) {
       const loading = this.loadModel(m);
-      loading.catch(() => { if (this.models.get(key) === loading) this.models.delete(key); });   // a failed load may be retried
+      loading.then(m => { loading.model = m; }, () => { if (this.models.get(key) === loading) this.models.delete(key); });   // a failed load may be retried
       this.models.set(key, loading);
     }
     return this.models.get(key);
+  }
+
+  // Free every loaded model but the one on screen (its textures and its cache entry).
+  dropOthers() {
+    for (const [key, loading] of [...this.models]) {
+      const m = loading.model;
+      if (!m || m === this.shown) continue;
+      if (m.gen === this.gen && this.gl) for (const p of m.atlas.pages) if (p.texture) this.gl.deleteTexture(p.texture);
+      this.models.delete(key);
+    }
   }
 
   // Show a model: load it if needed, then swap it in with a fresh skeleton and animation state. The page
@@ -2643,6 +2708,11 @@ class Player {
     const token = this.showing = {};
     const model = await this.prepare(m);
     if (this.showing !== token || this.stopped) return false;
+    if (model.gen !== this.gen && !this.contextLost) {   // its textures are from a lost context
+      await this.upload(model);
+      if (this.showing !== token || this.stopped) return false;
+    }
+    this.shown = model;
     this.atlas = model.atlas;
     this.skeleton = new Skeleton(model.data);
     this.skeleton.setToSetupPose();   // no skin yet: attachments come from the default skin until the page picks one
@@ -2662,21 +2732,13 @@ class Player {
     };
     const atlas = new Atlas(await get(c.atlasUrl, 'text'));
     const dir = c.atlasUrl.split('?')[0].slice(0, c.atlasUrl.split('?')[0].lastIndexOf('/') + 1);
-    await Promise.all(atlas.pages.map(p => new Promise((resolve, reject) => {
-      const img = new Image();
-      img.crossOrigin = 'anonymous';   // textures may come from another origin (the asset server); WebGL needs CORS
-      img.onload = () => {
-        if (!p.width) { p.width = img.width; p.height = img.height; }
-        p.texture = makeTexture(gl, img);
-        resolve();
-      };
-      img.onerror = () => reject(new Error('Could not load ' + dir + p.name));
-      img.src = dir + p.name + (c.pageQuery || '');
-    })));
+    for (const p of atlas.pages) p.url = dir + p.name + (c.pageQuery || '');
+    const model = { key: c.atlasUrl, atlas, data: null, gen: -1 };
+    await this.upload(model);
     const loader = new AtlasLoader(atlas);
-    const data = c.jsonUrl ? readJson(await get(c.jsonUrl, 'text'), loader) : readSkel(await get(c.skelUrl, 'bytes'), loader);
+    model.data = c.jsonUrl ? readJson(await get(c.jsonUrl, 'text'), loader) : readSkel(await get(c.skelUrl, 'bytes'), loader);
     if (loader.missing.length) console.warn('tkspine: regions missing from the atlas:', loader.missing);
-    return { atlas, data };
+    return model;
   }
 
   // Play an animation on track 0 from the setup pose, and measure its bounds for the fit.
@@ -2714,6 +2776,7 @@ class Player {
   // Stop drawing and free the GPU memory of every model loaded here (the player can't be used again).
   stopRendering() {
     this.stopped = true;
+    clearTimeout(this.restoreTimer);
     const lose = this.gl && this.gl.getExtension('WEBGL_lose_context');
     if (lose) lose.loseContext();
   }
@@ -2722,7 +2785,7 @@ class Player {
     const delta = this.last ? Math.min(0.1, (now - this.last) / 1000) : 0;
     this.last = now;
     const gl = this.gl, cv = this.canvas;
-    if (!gl) return;
+    if (!gl || this.contextLost || !this.renderer || gl.isContextLost()) return;
     const cw = cv.clientWidth, ch = cv.clientHeight, dpr = window.devicePixelRatio || 1;
     const bw = Math.round(cw * dpr), bh = Math.round(ch * dpr);
     if (cv.width !== bw || cv.height !== bh) { cv.width = bw; cv.height = bh; }
