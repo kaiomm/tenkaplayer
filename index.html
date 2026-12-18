@@ -64,6 +64,8 @@
   #framing { position: absolute; right: 12px; bottom: 18px; display: flex; gap: 4px; z-index: 2; }
   #framing button { font: inherit; font-size: 12px; padding: 6px 9px; border-radius: 6px; border: 1px solid #3a3d48;
     background: rgba(20, 21, 26, .8); color: var(--muted); cursor: pointer; }
+  #framing button.arrow { font-size: 16px; line-height: 1; padding: 4px 11px; color: #fff; }
+  @media (max-width: 480px) { #framing { gap: 3px; } #framing button { padding: 6px 5px; font-size: 11px; } #framing button.arrow { padding: 4px 8px; } }
   #framing button.on { color: #fff; border-color: var(--accent); }
   #dialog .who { color: var(--accent); font-size: 12px; margin-bottom: 4px; }
   #lines .row button { flex: none; }
@@ -329,9 +331,23 @@ const FRAMINGS = {
 };
 let framing = 'home';
 const poseOf = (id, stage, key = 'pose') => ((index[id] && index[id][key]) || {})[stage] || [0, 0, 1, 1];
+// The previous or next character of the list (as filtered by the search box), wrapping around.
+function stepChar(d) {
+  const items = [...$('char').children];
+  if (!items.length) return;
+  const i = items.findIndex(b => b.dataset.id === cur.id);
+  items[i < 0 ? (d > 0 ? 0 : items.length - 1) : (i + d + items.length) % items.length].click();
+}
+document.addEventListener('keydown', e => {
+  if (e.target.closest('input, select, textarea') || e.altKey || e.ctrlKey || e.metaKey) return;
+  if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { e.preventDefault(); stepChar(e.key === 'ArrowLeft' ? -1 : 1); }
+});
 function renderFraming() {
   const bar = $('framing');
   bar.innerHTML = '';
+  const arrow = (text, d, title) => Object.assign(document.createElement('button'),
+    { textContent: text, title, className: 'arrow', onclick: () => stepChar(d) });
+  bar.appendChild(arrow('\u2039', -1, 'Previous character (Left arrow)'));
   for (const [k, f] of Object.entries(FRAMINGS)) {
     const b = document.createElement('button');
     b.textContent = f.label;
@@ -343,6 +359,7 @@ function renderFraming() {
     };
     bar.appendChild(b);
   }
+  bar.appendChild(arrow('\u203a', 1, 'Next character (Right arrow)'));
 }
 
 function inside(poly, x, y) {
