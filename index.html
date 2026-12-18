@@ -122,7 +122,7 @@ let lang = normLang(new URLSearchParams(location.search).get('lang')) || normLan
 document.documentElement.lang = HTML_LANG[lang];
 // Change one query parameter in the address bar, keeping the others (?lang=, ?assets=).
 const setParam = (k, v) => { const q = new URLSearchParams(location.search); q.set(k, v); history.replaceState(null, '', '?' + q); };
-const nameOf = id => (index[id] && ((index[id].names || {})[lang] || index[id].name)) || '';
+const nameOf = id => (index[id] && ((index[id].names || {})[lang] || (index[id].names || {}).en)) || '';
 let index = {}, cur = { id: null, stage: '0', face: {}, anim: null }, player = null;
 let view = { zoom: 1, x: 0, y: 0 };   // user zoom and pan, applied by the patched player each frame
 let zones = [];                        // the prefab's tap zones, from <id>_<variant>.touch.json
@@ -882,7 +882,7 @@ fetch(ASSETS + 'models/index.json').then(r => r.json()).then(data => {
   const list = $('char');
   const label = id => nameOf(id) ? `${id} ${nameOf(id)}` : id;
   // Search matches the id and the name in any language.
-  const haystack = id => [id, index[id].name || '', ...Object.values(index[id].names || {})].join('\n').toLowerCase();
+  const haystack = id => [id, ...Object.values(index[id].names || {})].join('\n').toLowerCase();
   const fill = () => {
     const q = $('search').value.trim().toLowerCase();
     list.innerHTML = '';
