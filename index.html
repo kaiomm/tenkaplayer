@@ -214,6 +214,7 @@ async function preloadStages(p) {
 }
 
 function onShown(p) {
+  p.skeleton.scaleX = poseOf(cur.id, cur.stage)[2] < 0 ? -1 : 1;   // 10943 and 10946 face the other way in the game
   groups = faceGroups(p.skeleton.data);
   const hidden = new Set(groups.flatMap(g => g.hides));
   const names = p.skeleton.data.animations.map(a => a.name).filter(n => !hidden.has(n) && !/^edit\//i.test(n));   // Edit/* are the animators' working copies and tests
@@ -283,11 +284,13 @@ function playHit() {
 function zonePolygon(z) {
   const sk = player.skeleton, bone = z.bone ? sk.findBone(z.bone) : sk.getRootBone();   // no bone: the root
   if (!bone) return null;
-  const r = z.rotate ? bone.getWorldRotationX() * Math.PI / 180 : 0, c = Math.cos(r), s = Math.sin(r);
+  // Mirrored (skeleton.scaleX -1): the polygon is laid out as unmirrored, then mirrored with the model.
+  const m = sk.scaleX < 0 ? -1 : 1, wr = bone.getWorldRotationX();
+  const r = z.rotate ? (m < 0 ? 180 - wr : wr) * Math.PI / 180 : 0, c = Math.cos(r), s = Math.sin(r);
   const out = [];
   for (let i = 0; i < z.points.length; i += 2) {
     const px = z.points[i], py = z.points[i + 1];
-    out.push([sk.x + bone.worldX + c * px - s * py, sk.y + bone.worldY + s * px + c * py]);
+    out.push([bone.worldX + m * (c * px - s * py), bone.worldY + s * px + c * py]);
   }
   return out;
 }
@@ -295,33 +298,19 @@ function zonePolygon(z) {
 // Fit and centre the view on the touch zones (body, chest, head) instead of the animation bounds, which
 // also count capes, weapons and effects. Measured once per character, on the first drawn frame, so the view stays still, also across outfits.
 function fitToZones() {
-  if (!player || player.zonesFitted || !zones.length || !player.lastCamera) return;
-  let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
-  for (const z of zones) for (const [x, y] of zonePolygon(z) || []) {
-    x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y);
-  }
-  if (!(x1 > x0 && y1 > y0)) return;
-  // Zones far bigger than the model (13013's airship has generic ones) are no guide: keep the animation bounds.
-  const v = player.currentViewport;
+  if (!player || player.zonesFitted || !player.lastCamera || !player.skeleton || !index[cur.id]) return;
   player.zonesFitted = true;   // once per character: the camera stays put when the outfit changes
-  if (v && y1 - y0 > 1.5 * v.height) { player.fitBox = null; return; }
   // The game places each prefab's skeleton with its own offset and scale (index.json "pose"), so that all
-  // characters share one frame, centred at x = 0. Work in that frame: the zones, centred where the game
-  // centres characters, and in height whatever of the model lies inside the frame (10109's legs and chair are
-  // below her zones; effects far out stay out). The width stays the zones': phones fit it too.
-  const [px, py, sx, sy] = (index[cur.id].pose || {})[cur.stage] || [0, 0, 1, 1];
-  const rootX = x => x * sx + px, rootY = y => y * sy + py;
-  let X0 = Math.min(rootX(x0), rootX(x1)), X1 = Math.max(rootX(x0), rootX(x1)), Y0 = rootY(y0), Y1 = rootY(y1);
-  if (v) {
-    const by = [rootY(v.y), rootY(v.y + v.height)];
-    Y0 = Math.min(Y0, Math.max(GAME_FRAME.y0, by[0])); Y1 = Math.max(Y1, Math.min(GAME_FRAME.y1, by[1]));
-  }
-  const pad = 0.03 * (Y1 - Y0), half = Math.max(-X0, X1) + pad;
-  const X = [(-half - px) / sx, (half - px) / sx].sort((a, b) => a - b);
-  player.fitBox = { x: X[0], y: (Y0 - pad - py) / sy, width: X[1] - X[0], height: (Y1 - Y0 + 2 * pad) / sy };
+  // characters share one frame, centred at x = 0, and shows that frame whatever sticks out of it (10109's
+  // shoes, 10209's moon). So does the player: the same box for everyone, in each one's own units.
+  const [px, py, sx, sy] = poseOf(cur.id, cur.stage), ax = Math.abs(sx);   // x < 0 is mirrored (skeleton.scaleX)
+  player.fitBox = { x: (-GAME_FRAME.half - px) / ax, y: (GAME_FRAME.y0 - py) / sy,
+    width: 2 * GAME_FRAME.half / ax, height: (GAME_FRAME.y1 - GAME_FRAME.y0) / sy };
 }
-// The shared frame: a little past where the usual character's model ends (330 characters, Idle).
-const GAME_FRAME = { y0: -2450, y1: 1500 };
+// The shared frame: where the tap zones of the usual character end, feet to head (330 characters), plus a
+// little; half the width of a portrait screen's view (the sides may overflow on phones).
+const GAME_FRAME = { y0: -2180, y1: 1150, half: 700 };
+const poseOf = (id, stage) => ((index[id] && index[id].pose) || {})[stage] || [0, 0, 1, 1];
 
 function inside(poly, x, y) {
   let inn = false;
