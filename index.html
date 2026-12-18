@@ -301,15 +301,14 @@ function fitToZones() {
   if (!player || player.zonesFitted || !player.lastCamera || !player.skeleton || !index[cur.id]) return;
   player.zonesFitted = true;   // once per character: the camera stays put when the outfit changes
   // The game places each prefab's skeleton with its own offset and scale (index.json "pose"), so that all
-  // characters share one frame, centred at x = 0, and shows that frame whatever sticks out of it (10109's
-  // shoes, 10209's moon). So does the player: the same box for everyone, in each one's own units.
+  // characters share one frame, and films that frame with one camera (UI_SpineChar's SpineCam, at y = -264)
+  // for a 1242 x 2688 portrait screen. Whatever sticks out stays out (10109's shoes, 10209's moon).
+  // The height, 3400 units, is the game's default zoom, matched on screenshots of 10008, 10109 and 10209.
   const [px, py, sx, sy] = poseOf(cur.id, cur.stage), ax = Math.abs(sx);   // x < 0 is mirrored (skeleton.scaleX)
-  player.fitBox = { x: (-GAME_FRAME.half - px) / ax, y: (GAME_FRAME.y0 - py) / sy,
-    width: 2 * GAME_FRAME.half / ax, height: (GAME_FRAME.y1 - GAME_FRAME.y0) / sy };
+  const h = GAME_FRAME.height, w = h * GAME_FRAME.aspect;
+  player.fitBox = { x: (-w / 2 - px) / ax, y: (GAME_FRAME.cy - h / 2 - py) / sy, width: w / ax, height: h / sy };
 }
-// The shared frame: where the tap zones of the usual character end, feet to head (330 characters), plus a
-// little; half the width of a portrait screen's view (the sides may overflow on phones).
-const GAME_FRAME = { y0: -2180, y1: 1150, half: 700 };
+const GAME_FRAME = { cy: -264, height: 3400, aspect: 1242 / 2688 };
 const poseOf = (id, stage) => ((index[id] && index[id].pose) || {})[stage] || [0, 0, 1, 1];
 
 function inside(poly, x, y) {
