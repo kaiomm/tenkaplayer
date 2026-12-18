@@ -61,12 +61,9 @@
   #dialog { position: absolute; left: 50%; bottom: 74px;   /* above the menu button */ transform: translateX(-50%); width: min(92%, 640px);
     background: rgba(20, 22, 26, .9); border: 1px solid #3a3e48; border-radius: 8px; padding: 10px 14px;
     font-size: 15px; line-height: 1.45; pointer-events: none; }
-  #framing { position: absolute; right: 12px; bottom: 18px; display: flex; gap: 4px; z-index: 2; }
-  #framing button { font: inherit; font-size: 12px; padding: 6px 9px; border-radius: 6px; border: 1px solid #3a3d48;
-    background: rgba(20, 21, 26, .8); color: var(--muted); cursor: pointer; }
-  #framing button.arrow { font-size: 16px; line-height: 1; padding: 4px 11px; color: #fff; }
-  @media (max-width: 480px) { #framing { gap: 3px; } #framing button { padding: 6px 5px; font-size: 11px; } #framing button.arrow { padding: 4px 8px; } }
-  #framing button.on { color: #fff; border-color: var(--accent); }
+  #arrows { position: absolute; right: 12px; bottom: 18px; display: flex; gap: 6px; z-index: 2; }
+  #arrows button { font: inherit; font-size: 18px; line-height: 1; padding: 5px 13px; border-radius: 6px; border: 1px solid #3a3d48;
+    background: rgba(20, 21, 26, .8); color: #fff; cursor: pointer; }
   #dialog .who { color: var(--accent); font-size: 12px; margin-bottom: 4px; }
   #lines .row button { flex: none; }
   #lowtex { position: fixed; left: 50%; bottom: 26px; transform: translateX(-50%); z-index: 2; width: max-content;
@@ -95,7 +92,7 @@
   </div>
   <div id="msg"></div>
 </aside>
-<div id="stage"><div id="player"></div><canvas id="zones"></canvas><div id="rail"></div><div id="platform" hidden></div><button id="menu" title="Settings" aria-label="Settings" aria-expanded="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button><div id="framing"></div><div id="dialog" hidden><div class="who"></div><div class="text"></div></div></div>
+<div id="stage"><div id="player"></div><canvas id="zones"></canvas><div id="rail"></div><div id="platform" hidden></div><button id="menu" title="Settings" aria-label="Settings" aria-expanded="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button><div id="arrows"></div><div id="dialog" hidden><div class="who"></div><div class="text"></div></div></div>
 <div id="lowtex" hidden>Using lower-resolution textures because of this device's graphics limits. You can change this in the menu.</div>
 <script>
 const $ = id => document.getElementById(id);
@@ -220,7 +217,7 @@ async function preloadStages(p) {
 }
 
 function onShown(p) {
-  p.skeleton.scaleX = poseOf(cur.id, cur.stage, FRAMINGS[framing].pose)[2] < 0 ? -1 : 1;   // 10943 and 10946 face the other way in the game
+  p.skeleton.scaleX = poseOf(cur.id, cur.stage)[2] < 0 ? -1 : 1;   // 10943 and 10946 face the other way in the game
   groups = faceGroups(p.skeleton.data);
   const hidden = new Set(groups.flatMap(g => g.hides));
   const names = p.skeleton.data.animations.map(a => a.name).filter(n => !hidden.has(n) && !/^edit\//i.test(n));   // Edit/* are the animators' working copies and tests
@@ -306,31 +303,16 @@ function zonePolygon(z) {
 function fitToZones() {
   if (!player || player.zonesFitted || !player.lastCamera || !player.skeleton || !index[cur.id]) return;
   player.zonesFitted = true;   // once per character: the camera stays put when the outfit changes
-  const f = FRAMINGS[framing];
-  player.skeleton.scaleX = poseOf(cur.id, cur.stage, f.pose)[2] < 0 ? -1 : 1;
-  if (!f.height) { player.fitBox = null; return; }   // All: the whole animation, nothing clipped
   // The game places each prefab's skeleton with its own offset and scale (index.json "pose"), so that all
   // characters share one frame, and films that frame with one camera (UI_SpineChar's SpineCam, at y = -264)
   // for a 1242 x 2688 portrait screen. Whatever sticks out stays out (10109's shoes, 10209's moon).
-  const [px, py, sx, sy] = poseOf(cur.id, cur.stage, f.pose), ax = Math.abs(sx);   // x < 0 is mirrored
-  const h = f.height, w = h * GAME_ASPECT;
-  player.fitBox = { x: (-w / 2 - px) / ax, y: (f.cy - h / 2 - py) / sy, width: w / ax, height: h / sy };
+  // The height, 3290 units, is the game's default zoom, fitted on screenshots of 10008 (3346) and 10209 (3232).
+  const [px, py, sx, sy] = poseOf(cur.id, cur.stage), ax = Math.abs(sx);   // x < 0 is mirrored (skeleton.scaleX)
+  const h = GAME_FRAME.height, w = h * GAME_FRAME.aspect;
+  player.fitBox = { x: (-w / 2 - px) / ax, y: (GAME_FRAME.cy - h / 2 - py) / sy, width: w / ax, height: h / sy };
 }
-// The frames, in the shared frame's units. Home: the game's default zoom, fitted on screenshots of 10008
-// (3346) and 10209 (3232). Discipline: fitted on 10008, 10209 and 10081 (2843 to 3036 high, centre +7 to
-// +89), lower on screen to leave room for the speech bubble. Battle and Icon: the files have their poses,
-// which lift each character about 2000 units, but not their cameras; these are the home camera raised by
-// the typical lift (2122 and 1998), to compare how the poses place each character. All: no clipping.
-const GAME_ASPECT = 1242 / 2688;
-const FRAMINGS = {
-  home: { label: 'Home', pose: 'pose', cy: -264, height: 3290 },
-  discipline: { label: 'Discipline', pose: 'pose', cy: 50, height: 2950 },
-  battle: { label: 'Battle', pose: 'battle', cy: -264 + 2122, height: 3290 },
-  icon: { label: 'Icon', pose: 'icon', cy: -264 + 1998, height: 3290 },
-  all: { label: 'All', pose: 'pose' },
-};
-let framing = 'home';
-const poseOf = (id, stage, key = 'pose') => ((index[id] && index[id][key]) || {})[stage] || [0, 0, 1, 1];
+const GAME_FRAME = { cy: -264, height: 3290, aspect: 1242 / 2688 };
+const poseOf = (id, stage) => ((index[id] && index[id].pose) || {})[stage] || [0, 0, 1, 1];
 // The previous or next character of the list (as filtered by the search box), wrapping around.
 function stepChar(d) {
   const items = [...$('char').children];
@@ -339,27 +321,13 @@ function stepChar(d) {
   items[i < 0 ? (d > 0 ? 0 : items.length - 1) : (i + d + items.length) % items.length].click();
 }
 document.addEventListener('keydown', e => {
-  if (e.target.closest('input, select, textarea') || e.altKey || e.ctrlKey || e.metaKey) return;
+  if ((e.target.closest && e.target.closest('input, select, textarea')) || e.altKey || e.ctrlKey || e.metaKey) return;
   if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { e.preventDefault(); stepChar(e.key === 'ArrowLeft' ? -1 : 1); }
 });
-function renderFraming() {
-  const bar = $('framing');
-  bar.innerHTML = '';
-  const arrow = (text, d, title) => Object.assign(document.createElement('button'),
-    { textContent: text, title, className: 'arrow', onclick: () => stepChar(d) });
-  bar.appendChild(arrow('\u2039', -1, 'Previous character (Left arrow)'));
-  for (const [k, f] of Object.entries(FRAMINGS)) {
-    const b = document.createElement('button');
-    b.textContent = f.label;
-    b.className = k === framing ? 'on' : '';
-    b.onclick = () => {
-      framing = k; renderFraming();
-      view.zoom = 1; view.x = 0; view.y = 0;
-      if (player) player.zonesFitted = false;   // refit now
-    };
-    bar.appendChild(b);
-  }
-  bar.appendChild(arrow('\u203a', 1, 'Next character (Right arrow)'));
+function renderArrows() {
+  const bar = $('arrows');
+  const arrow = (text, d, title) => Object.assign(document.createElement('button'), { textContent: text, title, onclick: () => stepChar(d) });
+  bar.append(arrow('\u2039', -1, 'Previous character (Left arrow)'), arrow('\u203a', 1, 'Next character (Right arrow)'));
 }
 
 function inside(poly, x, y) {
@@ -534,7 +502,7 @@ function setupStage() {
   let start = null, moved = false, pinch = 0;
   const local = e => { const r = stage.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
   stage.addEventListener('pointerdown', e => {
-    if (e.target.closest('#rail, #platform, #menu, #framing')) return;   // their own buttons, not a tap or a drag
+    if (e.target.closest('#rail, #platform, #menu, #arrows')) return;   // their own buttons, not a tap or a drag
     stage.setPointerCapture(e.pointerId);
     pts.set(e.pointerId, local(e));
     if (pts.size === 1) { start = local(e); moved = false; }
@@ -570,7 +538,7 @@ function setupStage() {
   stage.addEventListener('pointerup', end);
   stage.addEventListener('pointercancel', end);
   stage.addEventListener('wheel', e => { e.preventDefault(); zoomAt(...local(e), Math.exp(-e.deltaY * 0.0015)); }, { passive: false });
-  stage.addEventListener('dblclick', e => { if (!e.target.closest('#rail, #platform, #menu, #framing')) { view.zoom = 1; view.x = 0; view.y = 0; } });
+  stage.addEventListener('dblclick', e => { if (!e.target.closest('#rail, #platform, #menu, #arrows')) { view.zoom = 1; view.x = 0; view.y = 0; } });
 
   // Touch zone overlay: the chest zone in the accent colour, the others muted.
   const cv = $('zones'), ctx = cv.getContext('2d');
@@ -983,7 +951,7 @@ fetch(ASSETS + 'models/index.json').then(r => r.json()).then(data => {
     if (e.pointerType !== 'mouse' && !$('side').hidden && !e.target.closest('#side, #menu')) { setMenu(false); e.stopPropagation(); e.preventDefault(); }
   }, true);
   renderStages();
-  renderFraming();
+  renderArrows();
   load();
 });
 </script>
