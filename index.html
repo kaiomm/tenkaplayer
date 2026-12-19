@@ -84,6 +84,7 @@
   <label>Language <select id="lang"><option value="en">English</option><option value="jp">日本語</option><option value="ko">한국어</option><option value="sc">简体中文</option><option value="tc">繁體中文</option></select>
     <span><input type="checkbox" id="voice" checked> Voice</span>
     <div id="lines"></div></label>
+  <label id="voiceLangRow" hidden><span id="voiceLangText">Voice language</span> <select id="voiceLang"><option value="jp">Japanese</option><option value="zh">Chinese</option></select></label>
   <div id="gfx" hidden>
     <label>Graphics
       <span class="hint">This device ran out of graphics memory before, so textures load at half size.</span>
@@ -149,6 +150,28 @@ const store = {
   get: k => { try { return localStorage.getItem('tenkaplayer.' + k); } catch (e) { return null; } },
   set: (k, v) => { try { v == null ? localStorage.removeItem('tenkaplayer.' + k) : localStorage.setItem('tenkaplayer.' + k, v); } catch (e) {} },
 };
+// Voice language, apart from the text's: Japanese, or the game's one Chinese set ("zh" in interactive.json,
+// with its own lengths and versions). A line without a Chinese clip plays the Japanese one. Until one is
+// picked here, it follows the text: Chinese for sc and tc, Japanese for the rest.
+const VOICE_TEXT = {   // the menu row, in the display language
+  en: { label: 'Voice language', jp: 'Japanese', zh: 'Chinese' },
+  ko: { label: '음성 언어', jp: '일본어', zh: '중국어' },
+  jp: { label: '音声言語', jp: '日本語', zh: '中国語' },
+  sc: { label: '语音语言', jp: '日语', zh: '中文' },
+  tc: { label: '語音語言', jp: '日語', zh: '中文' },
+};
+let voiceLang = 'jp';
+function renderVoiceLang() {
+  const saved = store.get('voiceLang'), t = VOICE_TEXT[lang];
+  voiceLang = saved === 'zh' || saved === 'jp' ? saved : lang === 'sc' || lang === 'tc' ? 'zh' : 'jp';
+  $('voiceLangText').textContent = t.label;
+  for (const o of $('voiceLang').options) o.textContent = t[o.value];
+  $('voiceLang').value = voiceLang;
+}
+function voiceClip(id) {
+  const zh = voiceLang === 'zh' && touch.zh && id in touch.zh.voices, set = zh ? touch.zh : touch;
+  return { secs: set.voices[id], url: `${ASSETS}voices/se${id}_${zh ? 'zh' : 'jp'}.ogg` + version((set.voiceVersions || {})[id]) };
+}
 const lowGraphics = () => store.get('lowTextures') === '1';
 const textureScale = () => lowGraphics() && store.get('fullTextures') !== '1' ? 0.5 : 1;
 const preloadOn = () => !(lowGraphics() && store.get('noPreload') === '1');
@@ -402,11 +425,11 @@ function react(e) {
     st.setAnimationWith(0, withFace(a), a === n);
     if (n && n !== a) st.addAnimationWith(0, withFace(n), true, 0).listener = { start: () => { if (player.animationState === st) applyGroups(); } };
   } else if (n) n === body ? keepTime(st, withFace(n)) : st.setAnimationWith(0, withFace(n), true);
-  const text = lineText(e), secs = touch.voices[e.voice];
+  const text = lineText(e), clip = voiceClip(e.voice), secs = clip.secs;
   const dur = secs ? Math.max(2.5, secs + 0.6) : Math.max(2.5, 1.5 + text.length * 0.06);
   reaction = { e, emo, timer: setTimeout(endReaction, dur * 1000) };
   if ($('voice').checked && e.voice) {
-    reaction.audio = new Audio(`${ASSETS}voices/se${e.voice}_jp.ogg` + version((touch.voiceVersions || {})[e.voice]));
+    reaction.audio = new Audio(clip.url);
     reaction.audio.play().catch(() => {});
   }
   $('dialog').querySelector('.who').textContent = nameOf(cur.id) || cur.id;
@@ -874,7 +897,7 @@ function renderStages() {
   renderRail();
 }
 
-fetch(ASSETS + 'models/interactive.json').then(r => r.ok ? r.json() : null).then(d => { if (d) { touch = d; if (cur.id) renderLines(); } }).catch(() => {});
+fetch(ASSETS + 'models/interactive.json').then(r => r.ok ? r.json() : null).then(d => { if (d) { touch = d; $('voiceLangRow').hidden = !d.zh; if (cur.id) renderLines(); } }).catch(() => {});
 fetch(ASSETS + 'models/index.json').then(r => r.json()).then(data => {
   // Older index format: {id: [stages]}
   for (const [id, v] of Object.entries(data)) index[id] = Array.isArray(v) ? { stages: v } : v;
@@ -916,12 +939,15 @@ fetch(ASSETS + 'models/index.json').then(r => r.json()).then(data => {
     if (!player) return;
     if (preloadOn()) preloadStages(player); else player.dropOthers();
   };
+  renderVoiceLang();
+  $('voiceLang').onchange = () => { voiceLang = $('voiceLang').value; store.set('voiceLang', voiceLang); };   // from the next line on
   // Language: names in the list and dialog, and the lines.
   $('lang').value = lang;
   $('lang').onchange = () => {
     lang = $('lang').value;
     try { localStorage.setItem('tenkaplayer.lang', lang); } catch (e) {}
     document.documentElement.lang = HTML_LANG[lang];
+    renderVoiceLang();
     if (new URLSearchParams(location.search).has('lang')) setParam('lang', lang);   // so a reload keeps it
     fill();
     if (!$('dialog').hidden) {   // a reaction on screen switches language too
