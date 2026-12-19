@@ -172,6 +172,27 @@ function voiceClip(id) {
   const zh = voiceLang === 'zh' && touch.zh && id in touch.zh.voices, set = zh ? touch.zh : touch;
   return { secs: set.voices[id], url: `${ASSETS}voices/se${id}_${zh ? 'zh' : 'jp'}.ogg` + version((set.voiceVersions || {})[id]) };
 }
+// The character's voice clips, downloaded as soon as it is picked so a line plays at once: {clip url: blob url}.
+// A clip that is not here yet (or failed) plays from the server.
+const voiceBlobs = new Map();
+let voiceLoad = null;   // AbortController of the running download
+async function preloadVoices() {
+  if (voiceLoad) voiceLoad.abort();
+  const ctl = voiceLoad = new AbortController();
+  const urls = new Set($('voice').checked ? reactionsFor(cur.id).filter(e => e.voice).map(e => voiceClip(e.voice).url) : []);
+  for (const [u, b] of voiceBlobs) if (!urls.has(u)) { URL.revokeObjectURL(b); voiceBlobs.delete(u); }
+  const todo = [...urls].filter(u => !voiceBlobs.has(u));
+  await Promise.all(Array.from({ length: 6 }, async () => {
+    while (todo.length && !ctl.signal.aborted) {
+      const u = todo.shift();
+      try {
+        const r = await fetch(u, { signal: ctl.signal });
+        const b = r.ok && await r.blob();
+        if (b && !ctl.signal.aborted) voiceBlobs.set(u, URL.createObjectURL(b));
+      } catch (e) {}
+    }
+  }));
+}
 const lowGraphics = () => store.get('lowTextures') === '1';
 const textureScale = () => lowGraphics() && store.get('fullTextures') !== '1' ? 0.5 : 1;
 const preloadOn = () => !(lowGraphics() && store.get('noPreload') === '1');
@@ -209,6 +230,7 @@ function load() {
   });
   player.userView = view;
   showStage();
+  preloadVoices();
 }
 
 // Show cur.stage in the current player. Until it is ready the previous prefab keeps playing.
@@ -429,7 +451,7 @@ function react(e) {
   const dur = secs ? Math.max(2.5, secs + 0.6) : Math.max(2.5, 1.5 + text.length * 0.06);
   reaction = { e, emo, timer: setTimeout(endReaction, dur * 1000) };
   if ($('voice').checked && e.voice) {
-    reaction.audio = new Audio(clip.url);
+    reaction.audio = new Audio(voiceBlobs.get(clip.url) || clip.url);
     reaction.audio.play().catch(() => {});
   }
   $('dialog').querySelector('.who').textContent = nameOf(cur.id) || cur.id;
@@ -897,7 +919,7 @@ function renderStages() {
   renderRail();
 }
 
-fetch(ASSETS + 'models/interactive.json').then(r => r.ok ? r.json() : null).then(d => { if (d) { touch = d; $('voiceLangRow').hidden = !d.zh; if (cur.id) renderLines(); } }).catch(() => {});
+fetch(ASSETS + 'models/interactive.json').then(r => r.ok ? r.json() : null).then(d => { if (d) { touch = d; $('voiceLangRow').hidden = !d.zh; if (cur.id) { renderLines(); preloadVoices(); } } }).catch(() => {});
 fetch(ASSETS + 'models/index.json').then(r => r.json()).then(data => {
   // Older index format: {id: [stages]}
   for (const [id, v] of Object.entries(data)) index[id] = Array.isArray(v) ? { stages: v } : v;
@@ -940,7 +962,8 @@ fetch(ASSETS + 'models/index.json').then(r => r.json()).then(data => {
     if (preloadOn()) preloadStages(player); else player.dropOthers();
   };
   renderVoiceLang();
-  $('voiceLang').onchange = () => { voiceLang = $('voiceLang').value; store.set('voiceLang', voiceLang); };   // from the next line on
+  $('voiceLang').onchange = () => { voiceLang = $('voiceLang').value; store.set('voiceLang', voiceLang); preloadVoices(); };   // from the next line on
+  $('voice').addEventListener('change', preloadVoices);
   // Language: names in the list and dialog, and the lines.
   $('lang').value = lang;
   $('lang').onchange = () => {
@@ -948,6 +971,7 @@ fetch(ASSETS + 'models/index.json').then(r => r.json()).then(data => {
     try { localStorage.setItem('tenkaplayer.lang', lang); } catch (e) {}
     document.documentElement.lang = HTML_LANG[lang];
     renderVoiceLang();
+    preloadVoices();   // the voice may follow the text language
     if (new URLSearchParams(location.search).has('lang')) setParam('lang', lang);   // so a reload keeps it
     fill();
     if (!$('dialog').hidden) {   // a reaction on screen switches language too
