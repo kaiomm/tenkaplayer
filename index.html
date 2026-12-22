@@ -1515,6 +1515,10 @@ async function advance() {
       s.waiting = true; $('dialog').hidden = true;
       break;
     }
+    if (op === -1) {   // end of the room: the game fades to black and stops here (any steps after never run)
+      endStory();
+      break;
+    }
     try { await STORY_OPS[op]?.(args); } catch (e) {}
     if (s !== story) break;   // room switched or exited while awaiting
   }
@@ -1545,6 +1549,16 @@ async function sceneStep([id, show]) {
   if (show) revealScene(); else hideScene();
 }
 
+// op-1: the game fades to black and ends the room. Fade the overlay, then exit and return to the room list.
+function endStory() {
+  const f = $('storyfade'), token = story && story.token;
+  f.style.transition = 'opacity .5s'; f.style.opacity = '1';
+  setTimeout(() => {
+    if (!(story && story.token === token)) return;
+    exitStory();
+    openRooms();   // back to the room picker, as the game returns to the room list
+  }, 520);
+}
 function exitStory() {
   if (!story) return;
   camToken++; fadeToken++; rollToken++;
