@@ -1570,14 +1570,18 @@ let fadeToken = 0;
 function fadeScreen(type, color, msIn, msOut) {
   if (type !== 8 && type !== 10) return;
   const f = $('storyfade'), token = ++fadeToken;
-  f.style.background = '#' + (((color || 0) >>> 0) & 0xffffff).toString(16).padStart(6, '0');
-  if (seeking) { f.style.transition = 'none'; f.style.opacity = msOut > 0 ? '0' : '1'; return; }   // instant: a flash ends clear, a hold ends covered
+  const c = color >>> 0;   // the game packs the colour red-first (low byte = R), so 255 is red, not blue
+  f.style.background = `rgb(${c & 255}, ${(c >> 8) & 255}, ${(c >> 16) & 255})`;
+  if (seeking) { f.style.transition = 'none'; f.style.opacity = '0'; return; }   // a flash/fade leaves nothing behind
   f.style.transition = 'none';
   f.style.opacity = msIn ? getComputedStyle(f).opacity : '1';
   requestAnimationFrame(() => {
     if (token !== fadeToken) return;
     if (msIn) { f.style.transition = `opacity ${msIn}ms linear`; f.style.opacity = '1'; }
-    setTimeout(() => { if (token === fadeToken && msOut > 0) { f.style.transition = `opacity ${msOut}ms linear`; f.style.opacity = '0'; } }, msIn);
+    setTimeout(() => {   // ALWAYS fade back out - never leave the screen covered (op12 msOut=0 used to hang a blue/black screen)
+      if (token !== fadeToken) return;
+      f.style.transition = msOut > 0 ? `opacity ${msOut}ms linear` : 'none'; f.style.opacity = '0';
+    }, msIn);
   });
 }
 
