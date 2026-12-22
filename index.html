@@ -1385,8 +1385,19 @@ function stopClip(key) { if (storySound[key]) { storySound[key].pause(); storySo
 function playSfx(n) { playClip('se' + n); }
 function playLoopSound(n) { stopClip('loop'); if (n) storySound.loop = playClip('se' + n, true); }
 function playMusic(n) { stopClip('music'); if (n) storySound.music = playClip('bgm' + String(n).padStart(3, '0'), true); }
-function playVoice(n) { stopClip('voice'); if (n) storySound.voice = playClip('se' + n + '_jp'); }   // a line's voice, once
-function playVoiceLoop(n) { stopClip('vloop'); if (n) storySound.vloop = playClip('se' + n + '_jp', true); }   // the character's continuous voice (op30), until 0 stops it
+// A story voice in the menu's voice language (voiceLang, auto jp/zh from the display language), falling back to
+// the other language for the lines that exist in only one (31 jp-only, 18 zh-only).
+const OTHER_VOICE_LANG = { jp: 'zh', zh: 'jp' };
+function playVoiceClip(n, loop) {
+  if (!soundOn() || !n) return null;
+  const lang = voiceLang, a = new Audio(audioUrl('se' + n + '_' + lang));
+  a.loop = !!loop;
+  a.onerror = () => { if (a._fell) return; a._fell = true; a.src = audioUrl('se' + n + '_' + OTHER_VOICE_LANG[lang]); a.play().catch(() => {}); };
+  a.play().catch(() => {});
+  return a;
+}
+function playVoice(n) { stopClip('voice'); if (n) storySound.voice = playVoiceClip(n); }           // a line's voice, once
+function playVoiceLoop(n) { stopClip('vloop'); if (n) storySound.vloop = playVoiceClip(n, true); }  // the character's continuous voice (op30), until 0 stops it
 function setEventClips(ch, lo, hi) { storySound.se[ch] = (lo || hi) ? [Math.min(lo, hi), Math.max(lo, hi)] : null; }
 function fireEvent(name) {
   const m = /SE_0?(\d+)/.exec(name || '');
