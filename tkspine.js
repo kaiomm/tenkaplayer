@@ -2524,6 +2524,11 @@ class Renderer {
     for (let i = 0; i < nt; i++) this.idx[this.ni++] = base + tris[i];
     this.nv += n;
   }
+  // A textured quad: the four corners, counterclockwise from the bottom left.
+  quad(texture, corners) {
+    this.setState(texture, BlendMode.normal);
+    this.push(corners, [0, 1, 1, 1, 1, 0, 0, 0], 4, QUAD, 6, [1, 1, 1, 1], [0, 0, 0, 1]);
+  }
   draw(skeleton) {
     const clipper = this.clipper, sc = skeleton.color, light = [0, 0, 0, 0], dark = [0, 0, 0, 1];
     for (const slot of skeleton.drawOrder) {
@@ -2604,6 +2609,9 @@ function makeTexture(gl, image) {
 // browser as they load (0.5 takes a quarter of the GPU memory); setTextureScale() changes it later.
 // Several models can live in one player: prepare(model) loads one (atlas, textures, skeleton data) without
 // showing it, and show(model) swaps it in once it is ready, keeping the current one on screen until then.
+// drop(model) frees one that is not on screen. A model may also have quads [{url, x, y, width, height,
+// degrees, front}], pictures centred on x, y and drawn in this order behind the skeleton (or in front of it),
+// and place [x, y, degrees], which moves and turns the skeleton but not the quads or the camera.
 // The page may set: userView {zoom, x, y} (on top of the fitted view) and fitBox {x, y, width, height}
 // (fit this world box instead of the animation's bounds). It reads lastCamera {zoom, x, y}
 // (zoom = world units per CSS pixel) and currentViewport (the animation's bounds).
@@ -2618,6 +2626,7 @@ class Player {
     this.models = new Map();   // atlas URL -> Promise of { atlas, data, gen }
     this.showing = null;       // the latest show() call; an older one that finishes later is dropped
     this.shown = null;         // the model on screen
+    this.extras = [];          // extra actors drawn over the main one (VN sprites in other slots): {skeleton, animationState, model, x, y, scale, flip, alpha, visible}
     this.gen = 0;              // GL context generation: textures made in an older one are gone
     this.contextLost = false;
     this.textureScale = config.textureScale || 1;
@@ -2719,12 +2728,15 @@ class Player {
 
   // Free every loaded model but the one on screen (its textures and its cache entry).
   dropOthers() {
-    for (const [key, loading] of [...this.models]) {
-      const m = loading.model;
-      if (!m || m === this.shown) continue;
-      if (m.gen === this.gen && this.gl) for (const p of m.atlas.pages) if (p.texture) this.gl.deleteTexture(p.texture);
-      this.models.delete(key);
+    for (const loading of [...this.models.values()]) {
+      if (loading.model) this.drop(loading.model);
     }
+  }
+  drop(m) {
+    const loading = this.models.get(m.key || m.atlasUrl), model = loading && loading.model;
+    if (!model || model === this.shown) return;
+    if (model.gen === this.gen && this.gl) for (const p of model.atlas.pages) if (p.texture) this.gl.deleteTexture(p.texture);
+    this.models.delete(model.key);
   }
 
   // Show a model: load it if needed, then swap it in with a fresh skeleton and animation state. The page
@@ -2748,6 +2760,19 @@ class Player {
     return true;
   }
 
+  // Build an extra actor (its own skeleton + animation state) to draw over the main model, e.g. a second VN
+  // sprite in another slot. The page positions it (x, y in world units, scale, flip) and fades it (alpha), adds
+  // it to player.extras, and drives its animationState/skin/face. Returns null if a newer show() superseded this.
+  async makeActor(m) {
+    const model = await this.prepare(m);
+    if (this.stopped) return null;
+    if (model.gen !== this.gen && !this.contextLost) await this.upload(model);
+    const skeleton = new Skeleton(model.data);
+    skeleton.setToSetupPose();
+    const animationState = new AnimationState(model.data, this.config.defaultMix || 0);
+    return { model, skeleton, animationState, x: 0, y: 0, scale: 1, flip: false, alpha: 1, visible: true };
+  }
+
   async loadModel(c) {
     const gl = this.gl;
     if (!gl) throw new Error('WebGL is not available');
@@ -2759,7 +2784,17 @@ class Player {
     const atlas = new Atlas(await get(c.atlasUrl, 'text'));
     const dir = c.atlasUrl.split('?')[0].slice(0, c.atlasUrl.split('?')[0].lastIndexOf('/') + 1);
     for (const p of atlas.pages) p.url = dir + p.name + (c.pageQuery || '');
-    const model = { key: c.atlasUrl, atlas, data: null, gen: -1 };
+    const quads = (c.quads || []).map(q => {
+      const page = new AtlasPage(q.url), r = (q.degrees || 0) * Math.PI / 180, cos = Math.cos(r), sin = Math.sin(r);
+      page.url = q.url;
+      atlas.pages.push(page);   // loads, reloads and frees its texture with the skeleton's
+      const corners = [[-1, -1], [1, -1], [1, 1], [-1, 1]].flatMap(([a, b]) => {
+        const x = a * q.width / 2, y = b * q.height / 2;
+        return [q.x + x * cos - y * sin, q.y + x * sin + y * cos];
+      });
+      return { page, corners, front: q.front };
+    });
+    const model = { key: c.atlasUrl, atlas, quads, place: c.place, data: null, gen: -1 };
     await this.upload(model);
     const loader = new AtlasLoader(atlas);
     model.data = c.jsonUrl ? readJson(await get(c.jsonUrl, 'text'), loader) : readSkel(await get(c.skelUrl, 'bytes'), loader);
@@ -2823,6 +2858,7 @@ class Player {
 
     this.animationState.update(delta);
     this.animationState.apply(this.skeleton);
+    if (this.afterPose) this.afterPose(this.skeleton);   // the page may override slots the animation leaves at setup
     this.skeleton.updateWorldTransform();
 
     // Camera: fit the box (the page's fitBox, else the padded animation bounds), then the user's zoom and pan.
@@ -2834,11 +2870,41 @@ class Player {
     let x = box.x + box.width / 2, y = box.y + box.height / 2;
     if (this.userView) { zoom /= this.userView.zoom; x += this.userView.x; y += this.userView.y; }
     this.lastCamera = { zoom, x, y };
-    // World to clip space.
+    // World to clip space, with an optional camera roll (rotate about the camera centre, then scale to clip).
     const sx = 2 / (cw * zoom), sy = 2 / (ch * zoom);
-    const proj = new Float32Array([sx, 0, 0, 0, sy, 0, -x * sx, -y * sy, 1]);
-    this.renderer.begin(proj);
-    this.renderer.draw(this.skeleton);
+    const rad = (this.roll || 0) * Math.PI / 180, c = Math.cos(rad), s = Math.sin(rad);
+    const proj = this.roll
+      ? new Float32Array([sx * c, sy * s, 0, -sx * s, sy * c, 0, sx * (s * y - c * x), -sy * (s * x + c * y), 1])
+      : new Float32Array([sx, 0, 0, 0, sy, 0, -x * sx, -y * sy, 1]);
+    const { quads, place } = this.shown, r = this.renderer;
+    const drawQuads = front => {
+      for (const q of quads) if (!q.front === !front && q.page.texture) r.quad(q.page.texture, q.corners);
+      r.flush();
+    };
+    r.begin(proj);
+    drawQuads(false);
+    if (place) {
+      const a = place[2] * Math.PI / 180, c = Math.cos(a), s = Math.sin(a);
+      r.begin(new Float32Array([sx * c, sy * s, 0, -sx * s, sy * c, 0, sx * (place[0] - x), sy * (place[1] - y), 1]));
+    }
+    r.draw(this.skeleton);
+    if (place) r.begin(proj);
+    drawQuads(true);
+    if (this.extras.length) {   // extra VN actors, each posed in world space (x, y, scale, flip) and faded (alpha), over the main model
+      r.begin(proj);
+      for (const a of this.extras) {
+        if (!a.visible || !a.skeleton) continue;
+        a.animationState.update(delta);
+        a.animationState.apply(a.skeleton);
+        if (this.afterExtra) this.afterExtra(a);   // the page may set the actor's face/layers after the animation
+        a.skeleton.x = a.x; a.skeleton.y = a.y;
+        a.skeleton.scaleX = a.scale * (a.flip ? -1 : 1); a.skeleton.scaleY = a.scale;
+        a.skeleton.color.a = a.alpha == null ? 1 : a.alpha;
+        a.skeleton.updateWorldTransform();
+        r.draw(a.skeleton);
+      }
+      r.flush();
+    }
   }
 }
 TK.Player = Player;

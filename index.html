@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>TenkaPlayer</title>
-<script src="tkspine.js?v=12"></script>
+<script src="tkspine.js?v=16"></script>
 <style>
   :root { --bg: #1b1d22; --panel: #24272e; --text: #e6e6e6; --muted: #9aa0aa; --accent: #e8a33d; }
   * { box-sizing: border-box; }
@@ -33,10 +33,10 @@
   button.on { border-color: var(--accent); color: var(--accent); }
   #anims { display: flex; flex-direction: column; gap: 4px; }
   #stage { flex: 1; position: relative; }
-  #player { position: absolute; inset: 0; }
+  #player { position: absolute; inset: 0; z-index: 1; transition: opacity .3s linear; }
   #stage { cursor: grab; touch-action: none; overflow: hidden; }
   #stage.panning { cursor: grabbing; }
-  #zones { position: absolute; inset: 0; pointer-events: none; }
+  #zones { position: absolute; inset: 0; pointer-events: none; z-index: 2; }   /* above #player (z-index 1) so the touch-zone overlay shows over the model */
   /* Outfit rail (right edge, like the game's character screen) and the EROLABS / Nutaku switch (top). */
   #rail { position: absolute; right: 14px; top: 50%; transform: translateY(-50%); display: flex; flex-direction: column; gap: 22px; z-index: 2; }
   #rail button, #platform button { background: none; border: none; padding: 0; cursor: pointer; color: #fff; position: relative; }
@@ -64,7 +64,29 @@
   #arrows { position: absolute; right: 12px; bottom: 18px; display: flex; gap: 6px; z-index: 2; }
   #arrows button { font: inherit; font-size: 18px; line-height: 1; padding: 5px 13px; border-radius: 6px; border: 1px solid #3a3d48;
     background: rgba(20, 21, 26, .8); color: #fff; cursor: pointer; }
+  #dialog { z-index: 3; }   /* above the story background and fade overlays */
   #dialog .who { color: var(--accent); font-size: 12px; margin-bottom: 4px; }
+  /* Discipline-room story: a full-screen background (op9) and a fade/flash overlay (op12) over the scene. */
+  #storybg, #storybgB { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; background: #000;
+    z-index: 0; pointer-events: none; opacity: 0; }   /* two layers behind the (transparent) scene canvas, for crossfades */
+  #storyfade { position: absolute; inset: 0; z-index: 2; pointer-events: none; opacity: 0; background: #000; }
+  /* Discipline-room picker: one banner button per room (art from the game's cgs<cid>_<n>). */
+  #rooms { position: absolute; inset: 0; z-index: 4; display: flex; flex-direction: column; align-items: center;
+    justify-content: center; gap: 14px; background: rgba(10, 11, 14, .82); padding: 24px; }
+  #rooms h2 { color: #fff; font-size: 16px; font-weight: 600; margin: 0 0 4px; }
+  #rooms .room { width: min(88%, 420px); aspect-ratio: 4 / 1; border: 1px solid #3a3e48; border-radius: 8px;
+    overflow: hidden; position: relative; cursor: pointer; background: #24272e; padding: 0; }
+  #rooms .room img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  #rooms .room span { position: absolute; left: 12px; bottom: 8px; color: #fff; font-size: 18px; font-weight: 600; text-shadow: 0 1px 3px #000; }
+  #rooms .close { position: absolute; top: 14px; right: 16px; background: none; border: none; color: #fff; font-size: 26px; cursor: pointer; line-height: 1; }
+  #rooms .room .name { left: auto; right: 12px; text-align: right; }   /* the room's own name, bottom-right */
+  /* While a discipline room plays: hide the player UI, drop the dialog, and show a back button. */
+  #storyback { position: absolute; top: 12px; right: 14px; z-index: 3; display: none; width: 40px; height: 40px;
+    border-radius: 50%; border: none; background: rgba(20, 21, 26, .7); color: #fff; font-size: 24px; line-height: 1;
+    cursor: pointer; }
+  body.story-playing #rail, body.story-playing #arrows, body.story-playing #menu, body.story-playing #platform { display: none; }
+  body.story-playing #storyback { display: block; }
+  body.story-playing #dialog { bottom: 24px; }
   #lines .row button { flex: none; }
   #lowtex { position: fixed; left: 50%; bottom: 26px; transform: translateX(-50%); z-index: 2; width: max-content;
     max-width: calc(100% - 160px); color: var(--muted); font-size: 11px; line-height: 1.35; text-align: center; pointer-events: none; }
@@ -93,7 +115,7 @@
   </div>
   <div id="msg"></div>
 </aside>
-<div id="stage"><div id="player"></div><canvas id="zones"></canvas><div id="rail"></div><div id="platform" hidden></div><button id="menu" title="Settings" aria-label="Settings" aria-expanded="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button><div id="arrows"></div><div id="dialog" hidden><div class="who"></div><div class="text"></div></div></div>
+<div id="stage"><div id="player"></div><canvas id="zones"></canvas><img id="storybgB" alt=""><img id="storybg" alt=""><div id="storyfade"></div><div id="rooms" hidden></div><div id="rail"></div><div id="platform" hidden></div><button id="menu" title="Settings" aria-label="Settings" aria-expanded="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button><div id="arrows"></div><button id="storyback" title="Back to rooms" aria-label="Back to rooms">&times;</button><div id="dialog" hidden><div class="who"></div><div class="text"></div></div></div>
 <div id="lowtex" hidden>Using lower-resolution textures because of this device's graphics limits. You can change this in the menu.</div>
 <script>
 const $ = id => document.getElementById(id);
@@ -102,6 +124,10 @@ const $ = id => document.getElementById(id);
 const ASSET_HOST = 'https://assets.tenkaplanner.com/';   // Cloudflare R2 bucket tenkaplayer-assets
 const LOCAL = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname) || location.protocol === 'file:';
 const ASSETS = new URLSearchParams(location.search).get('assets') || (LOCAL ? 'assets/' : ASSET_HOST);
+// The CG scenes, stories, rooms, backgrounds and audio live under assets/cg/ (scenes/, stories/, rooms/, bg/,
+// bgm/, se/, voices/<cid>/). They are NOT uploaded with the rest, so on the public page cg/ 404s and - with no
+// scenes/index.json or stories/index.json - the CG and Room buttons stay hidden.
+const CGS = ASSETS + 'cg/';
 const version = v => v ? '?v=' + v : '';
 
 // Language for names and lines, with TenkaPlanner's codes (en, ko, jp, sc, tc): ?lang= first, then the
@@ -124,7 +150,8 @@ document.documentElement.lang = HTML_LANG[lang];
 // Change one query parameter in the address bar, keeping the others (?lang=, ?assets=).
 const setParam = (k, v) => { const q = new URLSearchParams(location.search); q.set(k, v); history.replaceState(null, '', '?' + q); };
 const nameOf = id => (index[id] && ((index[id].names || {})[lang] || (index[id].names || {}).en)) || '';
-let index = {}, cur = { id: null, stage: '0', face: {}, anim: null }, player = null;
+let index = {}, cur = { id: null, stage: '0', face: {}, anim: null, cg: null }, player = null;   // cg: the scene on screen
+let cgs = {};                          // {id: [scene]}, see tools/extract_cg.py
 let view = { zoom: 1, x: 0, y: 0 };   // user zoom and pan, applied by the patched player each frame
 let zones = [];                        // the prefab's tap zones, from <id>_<variant>.touch.json
 let touch = { chars: {}, lines: {}, voices: {} };   // models/interactive.json (extract_touch.py)
@@ -133,16 +160,18 @@ let reaction = null;                   // the touch reaction playing now
 // One player per character, holding all of its prefabs: switching outfits swaps a model that is already
 // loaded, so it is instant and keeps the frame. Prefabs of the other platform (EROLABS / Nutaku) load
 // when first shown, to keep GPU memory down (a character's prefabs take ~130 MB, up to ~450 MB).
-function stageModel(s) {
-  const base = `${ASSETS}models/${cur.id}/${cur.id}_${s}`;
-  const ver = version((index[cur.id].v || {})[s]);   // content hash from index.json, so the server can cache for good
+function modelFor(id, s) {   // a model descriptor for any character id + stage (null if the character has no model)
+  if (!index[id]) return null;
+  const base = `${ASSETS}models/${id}/${id}_${s}`;
+  const ver = version((index[id].v || {})[s]);   // content hash from index.json, so the server can cache for good
   return {
     base, ver,
-    ...((index[cur.id].json || []).includes(s) ? { jsonUrl: base + '.json' + ver } : { skelUrl: base + '.skel' + ver }),
+    ...((index[id].json || []).includes(s) ? { jsonUrl: base + '.json' + ver } : { skelUrl: base + '.skel' + ver }),
     atlasUrl: base + '.atlas' + ver,
     pageQuery: ver,   // the atlas pages get the same version
   };
 }
+function stageModel(s) { return modelFor(cur.id, s); }
 // Graphics settings, kept on this device. Textures are full size until the browser drops a GL context
 // (most likely GPU memory running out); from then on they load at half size (a quarter of the memory) on
 // this device, with a notice, and the menu offers full size anyway and turning preloading off.
@@ -215,6 +244,7 @@ function load() {
   zones = [];
   player = new TK.Player('player', {
     backgroundColor: $('bgc').value + 'ff',
+    alpha: true,                // transparent canvas, so a story backdrop can show in a scene's side gaps
     defaultMix: 0.08,           // the game's SkeletonDataAsset defaultMix
     fitHeight: true,            // fill the screen height
     viewport: { padLeft: '3%', padRight: '3%', padTop: '3%', padBottom: '3%' },
@@ -229,6 +259,11 @@ function load() {
     contextRestored: p => { if (p === player) preloadStages(p); },
   });
   player.userView = view;
+  player.afterPose = () => {   // each frame: keep the story's layers (apply() resets slots to setup) and fire its sound events
+    if (!story) return;
+    applyLayers();
+    for (const ev of player.animationState.events) fireEvent(ev.data && ev.data.name);
+  };
   showStage();
   preloadVoices();
 }
@@ -238,12 +273,86 @@ function showStage() {
   const p = player, s = cur.stage, m = stageModel(s);
   $('msg').textContent = '';   // only errors show here
   Promise.all([p.show(m), zonesFor(m)]).then(([shown, z]) => {
-    if (!shown || p !== player || s !== cur.stage) return;   // a newer prefab or character replaced this one
+    if (!shown || p !== player || s !== cur.stage || cur.cg) return;   // a newer prefab or character replaced this one
     stopReaction();
     zones = z;
     onShown(p);
     if (preloadOn()) preloadStages(p); else p.dropOthers();
   }).catch(err => { if (p === player) $('msg').textContent = String(err && err.message || err); });
+}
+
+// The character's CG scenes, of the platform on screen when there are separate ones (10153, 10184).
+function scenesNow() {
+  const all = cgs[cur.id] || [], mine = all.filter(s => isNutaku(s.id) === isNutaku(cur.stage));
+  return mine.length ? mine : all;
+}
+function sceneModel(s) {
+  const dir = `${CGS}scenes/${cur.id}/`, base = dir + s.id, ver = version(s.v);
+  const quad = (file, [width, height, x = 0, y = 0, degrees = 0], front) => ({ url: dir + file + ver, x, y, width, height, degrees, front });
+  const quads = (s.layers || []).map(([file, ...box]) => quad(file, box, box[5]));
+  if (s.bg) quads.splice(quads.filter(q => !q.front).length, 0, quad(s.id + '_bg.webp', s.bg));   // over the ones behind it
+  return { ...(s.json ? { jsonUrl: base + '.json' + ver } : { skelUrl: base + '.skel' + ver }), atlasUrl: base + '.atlas' + ver, pageQuery: ver, quads, place: s.pos };
+}
+// What the game's camera sees of a scene (s.h high, around the scene's origin), moved and zoomed in where it
+// would show past the backdrop: some prefabs are placed or scaled by the game's code (11132, 11272), and some
+// backdrops are shorter than the view (10022). The backdrop is s.bg, the skeleton's BG pieces and
+// those nearly as wide as the whole picture (a bed, a floor), else all of it.
+function sceneFrame(p, s) {
+  const [px, py, deg] = s.pos || [0, 0, 0], r = deg * Math.PI / 180, cos = Math.cos(r), sin = Math.sin(r), sk = p.skeleton;
+  const grow = (b, pts) => { for (const [x, y] of pts) { b[0] = Math.min(b[0], x); b[1] = Math.min(b[1], y); b[2] = Math.max(b[2], x); b[3] = Math.max(b[3], y); } };
+  const place = v => Array.from({ length: v.length / 2 }, (_, i) => [px + v[i * 2] * cos - v[i * 2 + 1] * sin, py + v[i * 2] * sin + v[i * 2 + 1] * cos]);
+  const back = [Infinity, Infinity, -Infinity, -Infinity], whole = [...back];
+  const v = p.currentViewport;
+  grow(whole, place([v.x, v.y, v.x + v.width, v.y, v.x + v.width, v.y + v.height, v.x, v.y + v.height]));
+  if (s.bg) { const [w, h, x = 0, y = 0] = s.bg; grow(back, [[x - w / 2, y - h / 2], [x + w / 2, y + h / 2]]); grow(whole, [[back[0], back[1]], [back[2], back[3]]]); }
+  p.animationState.apply(sk);
+  sk.updateWorldTransform();
+  for (const slot of sk.slots) {
+    const a = slot.attachment;
+    if (!a || !a.region || !slot.bone.active) continue;
+    const out = new Float32Array(a instanceof TK.RegionAttachment ? 8 : a.worldVerticesLength);
+    if (a instanceof TK.RegionAttachment) a.computeWorldVertices(slot.bone, out, 0, 2); else a.computeWorldVertices(slot, 0, out.length, out, 0, 2);
+    const box = [Infinity, Infinity, -Infinity, -Infinity];
+    grow(box, place(out));
+    if (/bg|background/i.test(slot.data.name) || box[2] - box[0] > v.width * .8) grow(back, [[box[0], box[1]], [box[2], box[3]]]);
+  }
+  // BG pieces that are only props (well short of the view) don't count.
+  const [x0, y0, x1, y1] = back[3] - back[1] > Math.min(s.h, whole[3] - whole[1]) / 2 ? back : whole;
+  const height = Math.min(s.h, y1 - y0, (x1 - x0) / GAME_FRAME.aspect), width = height * GAME_FRAME.aspect;
+  const clamp = (c, lo, hi) => Math.max(lo, Math.min(hi, c));
+  return { x: clamp(-width / 2, x0, x1 - width), y: clamp(-height / 2, y0, y1 - height), width, height };
+}
+// Show a CG scene in the current player, framed like the game's camera. The outfits stay loaded, so going
+// back is instant, but only one scene is kept (a scene takes up to ~170 MB of GPU memory).
+function showScene(s) {
+  const p = player;
+  p.roll = 0;   // a scene starts upright; the story's op22 rolls it
+  p.extras.length = 0;   // the CG scene replaces the VN sprites
+  keepSkin();
+  cur.cg = s;
+  stopReaction();
+  $('msg').textContent = '';
+  renderStages();
+  return p.show(sceneModel(s)).then(shown => {
+    if (!shown || p !== player || cur.cg !== s) return;
+    if (p.scene && p.scene !== s) p.drop(sceneModel(p.scene));
+    p.scene = s;
+    p.skeleton.color.a = 1;   // the scene is fully opaque (guard against a stray actor fade)
+    zones = []; groups = [];
+    view.zoom = 1; view.x = 0; view.y = 0;
+    p.zonesFitted = true;
+    const data = p.skeleton.data, names = data.animations.map(a => a.name);
+    const steps = names.filter(n => /^(?:Act_|Gacha)/.test(n) && !/old|bak|test|_$/i.test(n));   // the rest are tests and faces
+    const list = steps.length ? steps : names, start = list.includes(s.anim) ? s.anim : list[0];
+    renderAnims(list, start);
+    renderGroups();
+    renderLines();
+    const faces = data.skins.map(k => k.name).filter(n => n !== 'default');
+    renderSkins(faces, faces.includes(s.skin) ? s.skin : faces[0]);
+    if (start) playAnim(start);
+    p.fitBox = sceneFrame(p, s);
+    if (!preloadOn()) p.dropOthers();
+  }).catch(err => { if (p === player && cur.cg === s) $('msg').textContent = String(err && err.message || err); });
 }
 
 // Load the character's other prefabs (this platform's) in the background, one at a time.
@@ -262,6 +371,7 @@ async function preloadStages(p) {
 }
 
 function onShown(p) {
+  if (p.sceneGone) { p.sceneGone = false; view.zoom = 1; view.x = 0; view.y = 0; p.zonesFitted = false; fitToZones(); }   // back from a scene's framing
   p.skeleton.scaleX = poseOf(cur.id, cur.stage)[2] < 0 ? -1 : 1;   // 10943 and 10946 face the other way in the game
   groups = faceGroups(p.skeleton.data);
   const hidden = new Set(groups.flatMap(g => g.hides));
@@ -297,7 +407,7 @@ function setSkin(name) {
   const sk = player.skeleton;
   sk.setSkinByName(name);
   sk.setSlotsToSetupPose();
-  groups = faceGroups(sk.data);   // option labels depend on the skin
+  groups = cur.cg ? [] : faceGroups(sk.data);   // option labels depend on the skin
   renderGroups();
   const st = player.animationState, track = st.getCurrent(0);
   if (!track) return;
@@ -500,6 +610,7 @@ function zoneAt(x, y) {
 }
 
 function tap(px, py) {
+  if (storyTap()) return;   // in a discipline room, a tap advances the dialogue
   if (!player || !player.lastCamera || !player.skeleton) return;
   const [x, y] = toWorld(px, py);
   const all = reactionsFor(cur.id);
@@ -515,6 +626,7 @@ function renderLines() {
   const box = $('lines');
   box.innerHTML = '';
   const all = reactionsFor(cur.id);
+  box.hidden = !!cur.cg;   // the reactions belong to the outfits
   if (!all.length) { box.textContent = 'No reactions for this character.'; return; }
   const row = Object.assign(document.createElement('div'), { className: 'row' });
   const triggers = [...new Set(all.map(e => e.trigger))].sort((a, b) => a - b);
@@ -547,7 +659,7 @@ function setupStage() {
   let start = null, moved = false, pinch = 0;
   const local = e => { const r = stage.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
   stage.addEventListener('pointerdown', e => {
-    if (e.target.closest('#rail, #platform, #menu, #arrows')) return;   // their own buttons, not a tap or a drag
+    if (e.target.closest('#rail, #platform, #menu, #arrows, #rooms, #storyback')) return;   // their own buttons, not a tap or a drag
     stage.setPointerCapture(e.pointerId);
     pts.set(e.pointerId, local(e));
     if (pts.size === 1) { start = local(e); moved = false; }
@@ -583,7 +695,7 @@ function setupStage() {
   stage.addEventListener('pointerup', end);
   stage.addEventListener('pointercancel', end);
   stage.addEventListener('wheel', e => { e.preventDefault(); zoomAt(...local(e), Math.exp(-e.deltaY * 0.0015)); }, { passive: false });
-  stage.addEventListener('dblclick', e => { if (!e.target.closest('#rail, #platform, #menu, #arrows')) { view.zoom = 1; view.x = 0; view.y = 0; } });
+  stage.addEventListener('dblclick', e => { if (!e.target.closest('#rail, #platform, #menu, #arrows, #rooms')) { view.zoom = 1; view.x = 0; view.y = 0; } });
 
   // Touch zone overlay: the chest zone in the accent colour, the others muted.
   const cv = $('zones'), ctx = cv.getContext('2d');
@@ -819,7 +931,7 @@ function renderSkins(names, active) {
     const b = document.createElement('button');
     b.textContent = n;
     b.className = n === active ? 'on' : '';
-    b.onclick = () => { cur.skin = n; setSkin(n); box.querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b)); };
+    b.onclick = () => { if (!cur.cg) cur.skin = n; setSkin(n); box.querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b)); };
     box.appendChild(b);
   }
   cur.skins = names;
@@ -832,6 +944,7 @@ function renderSkins(names, active) {
 const UI = {
   hanger: 'ui/UIbtn_056.webp',
   skin: 'ui/UIbtn_057.webp',
+  scene: 'ui/UIbtn_066.webp',
   erolabs: 'ui/UIbtn_075_11.webp',
   nutaku: 'ui/UIbtn_075_13.webp',
 };
@@ -846,6 +959,7 @@ function icon(src, text) {
 // Changing prefab keeps the skin on screen (otherwise a first load picks Lv<prefab + 1>).
 // It also keeps the animation going from the same frame on the new prefab.
 function keepSkin() {
+  if (cur.cg) return;   // a scene's faces and animations are its own; the outfit's were kept on the way in
   if (player && player.skeleton && player.skeleton.skin) cur.skin = player.skeleton.skin.name;
   const st = player && player.animationState;
   cur.resume = st && st.getCurrent(0) ? { anim: cur.anim, times: st.tracks.map(t => t && { name: t.animation.name, time: t.trackTime }) } : null;
@@ -854,10 +968,21 @@ function resumeTracks(times) {
   player.animationState.tracks.forEach((t, i) => { if (t && times[i] && times[i].name === t.animation.name) t.trackTime = times[i].time; });
 }
 
+// Switch to prefab s, also from a CG scene.
+function showPrefab(s) {
+  keepSkin();
+  exitStory();
+  if (cur.cg) { cur.cg = null; player.sceneGone = true; }
+  cur.stage = s;
+  renderStages();
+  showStage();
+}
+
 const baseOf = s => s.replace(/_nutaku$/, '');
 const isNutaku = s => /_nutaku$/.test(s);
 
-// Hanger N = prefab N-1 (on the same platform as now); the camisole cycles the skins (Lv1, Lv2, Lv3).
+// Hanger N = prefab N-1 (on the same platform as now); the camisole cycles the skins (Lv1, Lv2, Lv3; a
+// scene's faces), and the photos cycle the CG scenes. A hanger goes back from a scene.
 // The platform switch shows only for characters with Nutaku prefabs (10153, 10184).
 function renderRail() {
   const rail = $('rail'), plat = $('platform');
@@ -866,12 +991,12 @@ function renderRail() {
   if (!cur.id || !index[cur.id]) return;
   const stages = index[cur.id].stages, nutaku = isNutaku(cur.stage);
   const bases = [...new Set(stages.map(baseOf))].filter(b => /^\d+$/.test(b)).sort((a, b) => a - b);
-  const go = s => { if (s !== cur.stage) { keepSkin(); cur.stage = s; renderStages(); showStage(); } };
+  const go = s => { if (s !== cur.stage || cur.cg) showPrefab(s); };
   for (const b of bases) {
     const target = nutaku && stages.includes(b + '_nutaku') ? b + '_nutaku' : b;
     const btn = document.createElement('button');
     btn.title = `Prefab ${target}`;
-    btn.className = baseOf(cur.stage) === b ? '' : 'dim';
+    btn.className = baseOf(cur.stage) === b && !cur.cg ? '' : 'dim';
     btn.appendChild(icon(UI.hanger, 'Outfit'));
     btn.appendChild(Object.assign(document.createElement('sup'), { textContent: Number(b) + 1 }));
     btn.onclick = () => go(target);
@@ -880,7 +1005,7 @@ function renderRail() {
   const skins = cur.skins || [];
   if (skins.length > 1) {
     const btn = document.createElement('button');
-    btn.title = 'Next skin';
+    btn.title = cur.cg ? 'Next face' : 'Next skin';
     btn.appendChild(icon(UI.skin, 'Skin'));
     btn.onclick = () => {
       const now = player && player.skeleton && player.skeleton.skin ? player.skeleton.skin.name : skins[0];
@@ -888,6 +1013,14 @@ function renderRail() {
       const b = [...$('skins').querySelectorAll('button')].find(x => x.textContent === next);
       if (b) b.click();
     };
+    rail.appendChild(btn);
+  }
+  if (storyCids.includes(cur.id)) {   // the photo-cards button opens the discipline-room picker
+    const btn = document.createElement('button');
+    btn.title = 'Discipline rooms';
+    btn.className = 'dim';
+    btn.appendChild(icon(UI.scene, 'Rooms'));
+    btn.onclick = () => openRooms();
     rail.appendChild(btn);
   }
   plat.hidden = !stages.some(isNutaku);
@@ -912,14 +1045,16 @@ function renderStages() {
     const b = document.createElement('button');
     b.textContent = s;   // prefab cb<id>_<s>
     b.title = `cb${cur.id}_${s}`;
-    b.className = s === cur.stage ? 'on' : '';
-    b.onclick = () => { keepSkin(); cur.stage = s; renderStages(); showStage(); };
+    b.className = s === cur.stage && !cur.cg ? 'on' : '';
+    b.onclick = () => showPrefab(s);
     box.appendChild(b);
   }
   renderRail();
 }
 
 fetch(ASSETS + 'models/interactive.json').then(r => r.ok ? r.json() : null).then(d => { if (d) { touch = d; $('voiceLangRow').hidden = !d.zh; if (cur.id) { renderLines(); preloadVoices(); } } }).catch(() => {});
+fetch(CGS + 'scenes/index.json').then(r => r.ok ? r.json() : {}).then(d => { cgs = d; if (cur.id && player) renderRail(); }).catch(() => {});
+fetch(CGS + 'stories/index.json').then(r => r.ok ? r.json() : []).then(d => { storyCids = d; if (cur.id && player) renderRail(); }).catch(() => {});
 fetch(ASSETS + 'models/index.json').then(r => r.json()).then(data => {
   // Older index format: {id: [stages]}
   for (const [id, v] of Object.entries(data)) index[id] = Array.isArray(v) ? { stages: v } : v;
@@ -974,7 +1109,8 @@ fetch(ASSETS + 'models/index.json').then(r => r.json()).then(data => {
     preloadVoices();   // the voice may follow the text language
     if (new URLSearchParams(location.search).has('lang')) setParam('lang', lang);   // so a reload keeps it
     fill();
-    if (!$('dialog').hidden) {   // a reaction on screen switches language too
+    if (story && story.waiting) showLine();   // a discipline-room line switches language too
+    else if (!$('dialog').hidden) {   // a reaction on screen switches language too
       $('dialog').querySelector('.who').textContent = nameOf(cur.id) || cur.id;
       if (reaction && reaction.e) $('dialog').querySelector('.text').textContent = lineText(reaction.e);
     }
@@ -984,6 +1120,8 @@ fetch(ASSETS + 'models/index.json').then(r => r.json()).then(data => {
     .observe($('side'), { attributes: true, attributeFilter: ['hidden'] });
   const pickChar = id => {
     cur.id = id;
+    exitStory();
+    cur.cg = null;
     markChar();
     cur.resume = null;
     const st = index[cur.id].stages;
@@ -1004,6 +1142,488 @@ fetch(ASSETS + 'models/index.json').then(r => r.json()).then(data => {
   renderArrows();
   load();
 });
+// Discipline-room story playback (tools/extract_story.py). A room runs a script of numbered steps
+// in order; the scene's animation loop keeps playing until the player taps to advance the dialogue.
+// story: { data, scene, room, steps, text, cur, at, layers, waiting, busy, token }
+let story = null;
+let storyCids = [];                     // characters with a stories/<cid>.json (cg/stories/index.json)
+const storyCache = {};                  // cid -> Promise of its story data
+const two = n => String(n).padStart(2, '0');
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const storyData = cid => (storyCache[cid] ||= fetch(CGS + 'stories/' + cid + '.json').then(r => r.ok ? r.json() : null).catch(() => null));
+
+// The steps the player acts on.
+const STORY_OPS = {
+  9: ([bg, , color]) => showBg(bg, color, true),                   // background image / colour (crossfade)
+  12: ([type, color, msIn, msOut]) => fadeScreen(type, color, msIn, msOut),  // screen fade / flash
+  16: a => sceneStep(a),                                           // load the CG scene, show or hide it
+  23: ([n, speed, loop, next]) => playLoop(n, speed, loop, next),  // animation loop
+  24: ([n]) => setFace(n),                                         // face (skin Face_NN)
+  25: ([n, on]) => setLayer('Slot_' + two(n), !!on),               // layer slot on/off
+  26: a => moveCamera(...a),                                       // camera move / zoom
+  22: a => rollCamera(...a),                                       // camera roll
+  15: ([ms]) => sleep(ms),                                         // wait
+  10: ([n]) => playMusic(n),                                       // music (bgm track)
+  11: ([n]) => playSfx(n),                                         // sound effect, once
+  31: ([n]) => playLoopSound(n),                                   // looping sound (0 stops)
+  30: ([n]) => playVoiceLoop(n),                                   // the character's continuous voice loop (0 stops)
+  29: ([ch, lo, hi]) => setEventClips(ch, lo, hi),                 // clips for the skeleton's SE_0N events
+  2: a => actorPose(...a),                                         // VN sprite: [slot, motion preset, fade] - fade in/out, preset 6 = exit left
+  3: ([slot, n]) => actorFace(slot, n),                            // VN sprite: set face Emo_<n>
+  17: a => actorMove(...a),                                        // VN sprite: move / scale the actor
+  13: ([, amp, , ms]) => screenShake(amp, ms),                     // UI/screen shake (whole stage), e.g. on an impact
+};
+
+// --- VN character sprites (opcodes 2/3/17). Slot 10 is the room's own character (cast[0]) and IS the main
+// model, framed by the camera. Slots 11+ are extra actors (player.makeActor) posed in world space over it.
+// op2 shows/hides, op3 faces, op17 moves/scales; story.actors[slot] holds each record.
+async function showActor() {
+  const p = player, cid0 = (story.cast && story.cast[0]) || cur.id, m = modelFor(cid0, '0');
+  cur.cg = null;
+  if (!m) return;
+  const shown = await p.show(m);
+  if (!shown || p !== player || !story) return;
+  const data = p.skeleton.data;
+  const skin = data.skins.some(k => k.name === 'Lv1') ? 'Lv1' : (data.skins.find(k => k.name !== 'default') || { name: 'default' }).name;
+  p.skeleton.setSkinByName(skin);
+  p.skeleton.setSlotsToSetupPose();
+  groups = faceGroups(data);
+  cur.face = {};
+  cur.anim = data.findAnimation('AVG_Idle') ? 'AVG_Idle' : data.findAnimation('Idle') ? 'Idle' : data.animations[0].name;
+  p.userView = view; view.zoom = 1; view.x = 0; view.y = 0;
+  playAnim(cur.anim);   // via the player's setAnimation, so it measures currentViewport (else nothing draws)
+  actorFrame(cid0);
+  p.skeleton.color.a = 0;   // the main actor starts hidden (its own alpha, so hiding it never blanks the extras); op2 fades it in
+  revealScene();            // the canvas stays on through the VN intro; per-skeleton alpha controls which actors show
+  story.actors[10] = { main: true, cid: cid0 };
+}
+// The VN shows the full figure (head to boots) over the room's backdrop, as in the game.
+const VN_FRAME = { cy: 40, height: 2950 };
+const EXTRA_XY = 1, EXTRA_SCALE = 1;   // op17 units -> world units / scale for extra actors (calibration)
+function actorFrame(cid) {
+  const [px, py, sx, sy] = poseOf(cid || cur.id, '0'), ax = Math.abs(sx) || 1, syy = sy || 1;
+  const h = VN_FRAME.height, w = h * GAME_FRAME.aspect;
+  player.fitBox = { x: (-w / 2 - px) / ax, y: (VN_FRAME.cy - h / 2 - py) / syy, width: w / ax, height: h / syy };
+  player.skeleton.scaleX = sx < 0 ? -1 : 1;
+}
+// Lazily build the extra actor for a slot (11, 12, ...) from its cast member's model. Cached in story.actors.
+async function ensureExtra(slot) {
+  const r = story.actors[slot] || (story.actors[slot] = {});
+  if (r.extra || r.loading) return r.extra || null;
+  const cid = story.cast && story.cast[slot - 10], m = cid && modelFor(cid, '0');
+  if (!m) return null;                      // the cast member has no model (speak-only)
+  r.loading = true;
+  const a = await player.makeActor(m);
+  r.loading = false;
+  if (!a || !story || cur.cg) return null;
+  const data = a.skeleton.data;
+  const skin = data.skins.some(k => k.name === 'Lv1') ? 'Lv1' : (data.skins.find(k => k.name !== 'default') || { name: 'default' }).name;
+  a.skeleton.setSkinByName(skin); a.skeleton.setSlotsToSetupPose();
+  const anim = data.findAnimation('AVG_Idle') || data.findAnimation('Idle') || data.animations[0];
+  if (anim) a.animationState.setAnimationWith(0, anim, true);
+  const [, , sx] = poseOf(cid, '0');
+  a.flip = sx < 0; a.x = 0; a.y = 0; a.scale = EXTRA_SCALE; a.alpha = 0; a.visible = true;
+  r.extra = a; player.extras.push(a);
+  return a;
+}
+// op2 [slot, type, b]: type 2 = hide, 6 = exit left, otherwise show/appear (fade in). b (fade/stage) unused.
+function actorPose(slot, type) {
+  if (cur.cg) return;
+  if (slot === 10) {
+    if (type === 2) fadeMain(0);
+    else { fadeMain(1); if (type === 6) actorMove(10, -2800, -view.y, view.zoom * 100, 500); }
+    return;
+  }
+  if (type === 2) { const r = story.actors[slot]; if (r && r.extra) tweenAlpha(r.extra, 0); return; }
+  ensureExtra(slot).then(a => { if (a && story && !cur.cg) tweenAlpha(a, 1); });
+}
+let fadeTokenMain = 0;
+function fadeMain(to) {   // fade the main model via its own skeleton alpha
+  const sk = player.skeleton; if (!sk) return;
+  fadeTokenMain++; const token = fadeTokenMain, t0 = performance.now(), from = sk.color.a, ms = 400;
+  const tick = now => { if (token !== fadeTokenMain || player.skeleton !== sk) return;   // stop if the model was swapped (e.g. the CG scene loaded) - never fade the new one
+    const t = Math.min(1, (now - t0) / ms); sk.color.a = from + (to - from) * t;
+    if (t < 1) requestAnimationFrame(tick); };
+  requestAnimationFrame(tick);
+}
+function tweenAlpha(a, to) {   // fade an extra actor
+  a._at = (a._at || 0) + 1; const token = a._at, t0 = performance.now(), from = a.alpha == null ? 0 : a.alpha, ms = 400;
+  a.visible = true;
+  const tick = now => { if (token !== a._at) return;
+    const t = Math.min(1, (now - t0) / ms); a.alpha = from + (to - from) * t;
+    if (t < 1) requestAnimationFrame(tick); else if (to === 0) a.visible = false; };
+  requestAnimationFrame(tick);
+}
+// The game darkens the VN actor on lines she is not speaking (no opcode drives it - it follows the line's speaker).
+function setActorDim(dim) { $('player').style.filter = dim ? 'brightness(.5)' : 'none'; }
+function actorFace(slot, n) {
+  if (cur.cg || slot !== 10 || !groups) return;   // extras keep their idle face for now (per-extra op3 is a follow-up)
+  const label = 'Emo_' + two(n);
+  for (const g of groups) if (g.options.some(o => o.label === label)) cur.face[g.name] = label;
+  applyGroups();
+}
+// op17 [slot, x, y, scale%, ms, ease]: slot 10 moves the camera; an extra moves/scales in world space. Tweened over ms.
+let actorToken = 0;
+function actorMove(slot, x, y, scale, ms) {
+  if (cur.cg) return;
+  const ease = (t0, ms, step) => {   // run an eased tween, calling step(e) each frame
+    const t1 = performance.now();
+    const tick = now => { const t = Math.min(1, (now - t1) / ms), e = t < .5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2; if (t0()) return; step(e); if (t < 1) requestAnimationFrame(tick); };
+    requestAnimationFrame(tick);
+  };
+  if (slot === 10) {
+    const to = { zoom: (scale || 100) / 100, x: -(x || 0), y: -(y || 0) };
+    actorToken++;
+    if (!ms) { view.zoom = to.zoom; view.x = to.x; view.y = to.y; return; }
+    const token = actorToken, from = { zoom: view.zoom, x: view.x, y: view.y };
+    ease(() => token !== actorToken || !story || cur.cg, ms, e => {
+      view.zoom = from.zoom + (to.zoom - from.zoom) * e; view.x = from.x + (to.x - from.x) * e; view.y = from.y + (to.y - from.y) * e;
+    });
+    return;
+  }
+  const r = story.actors[slot], a = r && r.extra;
+  if (!a) return;
+  const to = { x: (x || 0) * EXTRA_XY, y: (y || 0) * EXTRA_XY, scale: (scale || 100) / 100 * EXTRA_SCALE };
+  a._mt = (a._mt || 0) + 1; const token = a._mt;
+  if (!ms) { a.x = to.x; a.y = to.y; a.scale = to.scale; return; }
+  const from = { x: a.x, y: a.y, scale: a.scale };
+  ease(() => token !== a._mt, ms, e => { a.x = from.x + (to.x - from.x) * e; a.y = from.y + (to.y - from.y) * e; a.scale = from.scale + (to.scale - from.scale) * e; });
+}
+
+// The story backdrop (an avgbg image, else a flat colour) sits behind the transparent scene canvas, so it
+// shows in the scene's side gaps and is the whole picture before the scene is shown.
+const pad4 = n => String(n).padStart(4, '0');
+const BLANK_IMG = 'data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=';   // 1x1 transparent, so a src-less <img> never shows a broken icon
+function paintBg(el, bg, color) {
+  if (bg) { el.style.background = '#000'; el.src = CGS + 'bg/bg' + pad4(bg) + '.webp'; el.onerror = () => { el.src = BLANK_IMG; }; }
+  else { el.src = BLANK_IMG; el.style.background = '#' + (((color || 0) >>> 0) & 0xffffff).toString(16).padStart(6, '0'); }
+}
+// #storybg (top layer) holds the current backdrop. With fade, the old one is parked on #storybgB underneath
+// and the new one fades in over it - a crossfade (op9 changes, e.g. the fade to black, are not clean cuts).
+function showBg(bg, color, fade) {
+  const top = $('storybg'), bot = $('storybgB');
+  if (fade) {
+    bot.src = top.src; bot.style.background = top.style.background; bot.style.opacity = '1';
+    paintBg(top, bg, color);
+    top.style.transition = 'none'; top.style.opacity = '0';
+    requestAnimationFrame(() => { top.style.transition = 'opacity .5s'; top.style.opacity = '1'; });
+  } else {
+    paintBg(top, bg, color);
+    top.style.transition = 'none'; top.style.opacity = '1'; bot.style.opacity = '0';
+  }
+}
+function revealScene() { const el = $('player'); el.style.transition = 'none'; el.style.filter = 'none'; el.style.opacity = '1'; }   // show the scene (over the backdrop)
+function hideScene() { const el = $('player'); el.style.transition = 'none'; el.style.filter = 'none'; el.style.opacity = '0'; }     // hide the scene, leaving the backdrop
+
+// op13: a screen/UI shake - the whole stage jitters and decays. Shakes the UI, not the character alone.
+let shakeToken = 0;
+function screenShake(amp, ms) {
+  const el = $('stage'), A = Math.max(4, (amp || 3) * 3), dur = Math.max(300, ms || 300), t0 = performance.now();
+  shakeToken++; const token = shakeToken;
+  const tick = now => {
+    if (token !== shakeToken) return;
+    const t = (now - t0) / dur;
+    if (t >= 1) { el.style.transform = ''; return; }
+    const d = A * (1 - t);
+    el.style.transform = `translate(${(Math.random() * 2 - 1) * d}px, ${(Math.random() * 2 - 1) * d}px)`;
+    requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+}
+
+// Screen fade / flash: cover the scene in a colour over msIn, then clear it over msOut (0 = hold).
+// Only types 8 (flash) and 10 (fade) are full-screen colour overlays; the others (9, 11, 12, ...) hold
+// non-colour effects we don't render, so skip them rather than leave the screen stuck.
+let fadeToken = 0;
+function fadeScreen(type, color, msIn, msOut) {
+  if (type !== 8 && type !== 10) return;
+  const f = $('storyfade'), token = ++fadeToken;
+  f.style.background = '#' + (((color || 0) >>> 0) & 0xffffff).toString(16).padStart(6, '0');
+  f.style.transition = 'none';
+  f.style.opacity = msIn ? getComputedStyle(f).opacity : '1';
+  requestAnimationFrame(() => {
+    if (token !== fadeToken) return;
+    if (msIn) { f.style.transition = `opacity ${msIn}ms linear`; f.style.opacity = '1'; }
+    setTimeout(() => { if (token === fadeToken && msOut > 0) { f.style.transition = `opacity ${msOut}ms linear`; f.style.opacity = '0'; } }, msIn);
+  });
+}
+
+// Camera roll: degrees x 100, tweened over ms (mode 0 or no ms = jump). The renderer reads player.roll.
+let rollToken = 0;
+function rollCamera(deg100, mode, ease, ms) {
+  const to = -(deg100 || 0) / 100, from = player.roll || 0;   // the game rolls the other way
+  rollToken++;
+  if (mode === 0 || !ms) { player.roll = to; return; }
+  const token = rollToken, t0 = performance.now();
+  const tick = now => {
+    if (token !== rollToken || !player) return;
+    const t = Math.min(1, (now - t0) / ms), e = t < .5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2;
+    player.roll = from + (to - from) * e;
+    if (t < 1) requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+}
+
+// Story sound: effects (op11), a looping sound (op31), music (op10), voice (op30), and the clips the
+// skeleton's own SE_0N events pick from (op29). The Settings "voice" toggle governs all of it.
+// By clip name: bgm<NNN> in bgm/, voices (se<N>_jp / _zh) in voices/<cur.id>/, the rest (se<N>) in se/.
+const soundOn = () => $('voice').checked;
+function audioUrl(name) {
+  if (name.startsWith('bgm')) return CGS + 'bgm/' + name + '.ogg';
+  if (name.endsWith('_jp') || name.endsWith('_zh')) return CGS + 'voices/' + cur.id + '/' + name + '.ogg';
+  return CGS + 'se/' + name + '.ogg';
+}
+let storySound = { loop: null, music: null, voice: null, vloop: null, se: {} };
+function playClip(name, loop) {
+  if (!soundOn()) return null;
+  const a = new Audio(audioUrl(name));
+  a.loop = !!loop;
+  a.play().catch(() => {});
+  return a;
+}
+function stopClip(key) { if (storySound[key]) { storySound[key].pause(); storySound[key] = null; } }
+function playSfx(n) { playClip('se' + n); }
+function playLoopSound(n) { stopClip('loop'); if (n) storySound.loop = playClip('se' + n, true); }
+function playMusic(n) { stopClip('music'); if (n) storySound.music = playClip('bgm' + String(n).padStart(3, '0'), true); }
+// A story voice in the menu's voice language (voiceLang, auto jp/zh from the display language), falling back to
+// the other language for the lines that exist in only one (31 jp-only, 18 zh-only).
+const OTHER_VOICE_LANG = { jp: 'zh', zh: 'jp' };
+function playVoiceClip(n, loop) {
+  if (!soundOn() || !n) return null;
+  const lang = voiceLang, a = new Audio(audioUrl('se' + n + '_' + lang));
+  a.loop = !!loop;
+  a.onerror = () => { if (a._fell) return; a._fell = true; a.src = audioUrl('se' + n + '_' + OTHER_VOICE_LANG[lang]); a.play().catch(() => {}); };
+  a.play().catch(() => {});
+  return a;
+}
+// A line's voice (op1) and the character's voice loop (op30) must not sound together: the line's voice pauses
+// the loop while it plays, and the loop resumes when the line's voice ends (or a non-voiced line follows).
+function voicePlaying() { const v = storySound.voice; return !!v && !v.paused && !v.ended; }
+function resumeLoop() { if (storySound.vloop && storySound.vloop.paused && soundOn()) storySound.vloop.play().catch(() => {}); }
+function playVoice(n) {   // a line's voice, once
+  stopClip('voice');
+  if (!n) { resumeLoop(); return; }                   // a non-voiced line: let the loop keep going
+  if (storySound.vloop) storySound.vloop.pause();      // duck the loop while the line's voice plays
+  storySound.voice = playVoiceClip(n);
+  if (storySound.voice) storySound.voice.addEventListener('ended', resumeLoop);
+}
+function playVoiceLoop(n) {   // the character's continuous voice (op30), until 0 stops it
+  stopClip('vloop');
+  if (!n) return;
+  storySound.vloop = playVoiceClip(n, true);
+  if (storySound.vloop && voicePlaying()) storySound.vloop.pause();   // a line's voice is playing - stay muted until it ends
+}
+function setEventClips(ch, lo, hi) { storySound.se[ch] = (lo || hi) ? [Math.min(lo, hi), Math.max(lo, hi)] : null; }
+function fireEvent(name) {
+  const m = /SE_0?(\d+)/.exec(name || '');
+  const r = m && storySound.se[+m[1]];
+  if (r) playSfx(r[0] + Math.floor(Math.random() * (r[1] - r[0] + 1)));
+}
+function stopStorySound() { stopClip('loop'); stopClip('music'); stopClip('voice'); stopClip('vloop'); storySound.se = {}; }
+
+function playLoop(n, speed, loop, next) {
+  const data = player.skeleton.data, name = 'Act_' + two(n);
+  if (!data.findAnimation(name)) return;
+  const st = player.animationState;
+  st.setAnimation(0, name, !!loop).timeScale = (speed || 100) / 100;
+  if (!loop && next && data.findAnimation('Act_' + two(next))) st.addAnimation(0, 'Act_' + two(next), true, 0);
+}
+
+function setFace(n) {
+  const sk = player.skeleton, name = 'Face_' + two(n);
+  if (!sk.data.skins.some(k => k.name === name)) return;
+  sk.setSkinByName(name);
+  sk.setSlotsToSetupPose();   // resets every slot, so put the hidden layers back
+  applyLayers();
+}
+
+// Each Slot_NN layer has one attachment (its setup image); the script shows or hides it. Cache the
+// setup object once per scene, since setSlotsToSetupPose (on a face change) restores it.
+function captureLayers() {
+  story.onAttach = {};
+  for (const s of player.skeleton.slots) if (/^Slot_\d+$/.test(s.data.name)) story.onAttach[s.data.name] = s.attachment;
+}
+// Layers start hidden; the script turns the ones it needs on. (The prefab's setup pose has them all on,
+// which is the artist's editor state, not the scene's starting state.)
+function initLayers() {
+  captureLayers();
+  story.layers = {};
+  for (const slot in story.onAttach) story.layers[slot] = false;
+  applyLayers();
+}
+function setLayer(slot, on) {
+  story.layers[slot] = on;
+  const s = player.skeleton.findSlot(slot);
+  if (s) s.setAttachment(on ? (story.onAttach[slot] ?? s.attachment) : null);
+}
+function applyLayers() { for (const slot in story.layers) setLayer(slot, story.layers[slot]); }
+
+// Script camera to a world box (skeleton units). The CG camera sits 450 units back and sees a height of
+// h at its rest distance (z = 45000 = 450 * 100); x, y, z are world centiunits (see cg-story.md).
+let camToken = 0;
+function targetBox(x, y, z) {
+  // Frame height is affine in the camera distance z: the distance term (z/45000 of the scene height - 45000 is
+  // the prefab's own view) PLUS a ~0.23 baseline, the game's closest framing. A plain multiplier can't match
+  // both close and wide shots; this (no 1.25, no floor) is calibrated to game shots of 10001 room 1 and 10016.
+  const h = story.scene.h, height = h * (z / 45000 + 0.23), width = height * GAME_FRAME.aspect;
+  return { x: x * h / 51960 - width / 2, y: y * h / 51960 - height / 2, width, height };
+}
+function moveCamera(x, y, z, mode, ease, ms) {
+  if (mode === 5 || !(z > 0)) return;   // mode 5 (and z 0) is a screen shake, not a reframe
+  const to = targetBox(x, y, z), from = player.fitBox;
+  camToken++;
+  if (!from || mode === 0 || !ms) { player.fitBox = to; return; }
+  const token = camToken, t0 = performance.now(), a = { ...from };
+  const tick = now => {
+    if (token !== camToken || !player) return;
+    const t = Math.min(1, (now - t0) / ms), e = t < .5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2;   // ease in-out
+    player.fitBox = { x: a.x + (to.x - a.x) * e, y: a.y + (to.y - a.y) * e, width: a.width + (to.width - a.width) * e, height: a.height + (to.height - a.height) * e };
+    if (t < 1) requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+}
+
+// 0 narration, 1 the protagonist ("You"), >=10 the cast member in that slot (slot 10 = cast[0], 11 = cast[1], ...).
+const storyWho = speaker => {
+  if (speaker === 0) return '';
+  if (speaker === 1) return 'You';
+  const cn = story && story.castName && story.castName[speaker - 10];
+  if (cn && (cn[lang] || cn.en)) return cn[lang] || cn.en;
+  return (story && story.data.char && story.data.char[lang]) || nameOf(cur.id) || cur.id;
+};
+function showLine() {
+  const L = story.cur, d = $('dialog'), line = story.text[L.textid] || {};
+  d.querySelector('.who').textContent = storyWho(L.speaker);
+  d.querySelector('.text').textContent = line[lang] || line.en || '';
+  d.hidden = false;
+  if (!cur.cg) setActorDim(L.speaker !== 10);   // dim the VN actor while someone else (narration/the protagonist) speaks
+}
+
+async function advance() {
+  const s = story;
+  if (!s || s.busy) return;
+  s.busy = true;
+  while (s === story && s.at < s.steps.length) {
+    const [op, ...args] = s.steps[s.at++];
+    if (op === 1) {   // a line: show it, play its voice (explicit a[4], else se<textid>_jp when voiced), wait for the tap
+      s.cur = { speaker: args[0], textid: args[2] };
+      s.waiting = true; showLine();
+      playVoice(args[3] === 1 ? args[2] : 0);   // voiced -> se<textid>_jp (args[4] is a cast id, not a voice clip)
+      break;
+    }
+    if (op === -2) {   // wait-for-tap gate: hold with the dialogue hidden (e.g. a scene opens at its first frame and its camera plays only after a tap)
+      s.waiting = true; $('dialog').hidden = true;
+      break;
+    }
+    try { await STORY_OPS[op]?.(args); } catch (e) {}
+    if (s !== story) break;   // room switched or exited while awaiting
+  }
+  s.busy = false;
+}
+
+// A tap advances the dialogue while a line is waiting.
+function storyTap() {
+  if (!story || !story.waiting) return false;
+  story.waiting = false;
+  $('dialog').hidden = true;
+  advance();
+  return true;
+}
+
+async function loadScene(id) {
+  const s = scenesNow().find(s => s.id === String(id)) || (cgs[cur.id] || []).find(s => s.id === String(id));
+  if (!s || cur.cg === s) return;   // no such scene, or already loaded
+  await showScene(s);
+  if (!story) return;
+  story.scene = s;
+  initLayers();
+}
+// op16: load the scene, then show it (over the backdrop) or hide it (leaving the backdrop).
+async function sceneStep([id, show]) {
+  await loadScene(id);
+  if (!story) return;
+  if (show) revealScene(); else hideScene();
+}
+
+function exitStory() {
+  if (!story) return;
+  camToken++; fadeToken++; rollToken++;
+  stopStorySound();
+  story = null;
+  if (player) { player.roll = 0; player.config.backgroundColor = $('bgc').value + 'ff'; }   // opaque again for the outfit
+  shakeToken++; $('stage').style.transform = '';   // stop any screen shake
+  if (player) player.extras.length = 0;             // drop any VN extra actors
+  $('player').style.transition = 'none'; $('player').style.filter = 'none'; $('player').style.opacity = '1';
+  document.body.classList.remove('story-playing');
+  $('dialog').hidden = true;
+  $('rooms').hidden = true;
+  $('storybg').style.opacity = '0'; $('storybgB').style.opacity = '0';
+  $('storyfade').style.opacity = '0';
+}
+
+// Enter the character's discipline room (0-based). Loads its scene, then runs the script.
+async function startStory(roomIndex) {
+  const data = await storyData(cur.id);
+  if (!data || !data.rooms[roomIndex]) return;
+  const room = data.rooms[roomIndex], scene = scenesNow().find(s => s.id === room.scene) || (cgs[cur.id] || []).find(s => s.id === room.scene);
+  if (!scene) return;
+  camToken++; fadeToken++; rollToken++;
+  stopStorySound();
+  const token = {};
+  const steps = data.scripts[room.script];
+  const firstShow = steps.findIndex(s => s[0] === 16 && s[1] && s[2]);   // first op16 that reveals a scene
+  const hasActor = steps.slice(0, firstShow < 0 ? steps.length : firstShow).some(s => s[0] === 2 || s[0] === 3 || s[0] === 17);
+  story = { data, scene, room: roomIndex, steps, text: data.lines, cur: null, at: 0, layers: {}, waiting: false, busy: false, token,
+            cast: room.cast || [], castName: room.castName || [], actors: {} };   // actors: slot -> extra-actor record (slot 10 = the main model)
+  renderRail();
+  $('storyfade').style.opacity = '0';
+  document.body.classList.add('story-playing');   // hide the player UI, show the back button, drop the dialog
+  player.config.backgroundColor = '00000000';     // transparent clear, so the backdrop shows in the gaps
+  showBg(room.bg || 0, 0);               // the room-open background (savg header, same numbers as op9); op9 changes it later
+  playMusic(room.bgm);                    // the room-open music (savg header, same numbers as op10); op10 changes it later
+  if (hasActor) {                        // VN intro: the character's own model, hidden until op2 fades her in
+    await showActor();
+    if (!story || story.token !== token) return;
+  } else {
+    await showScene(scene);              // load the scene, kept hidden until op16 shows it
+    if (!story || story.token !== token) return;
+    story.scene = scene;
+    initLayers();
+    hideScene();
+  }
+  advance();
+}
+
+// The room picker: one banner button per discipline room (art cgs<cid>_<n> from the game, placed in
+// cg/rooms/; a "Room N" label stands in until it is there). Picking one enters that room.
+async function openRooms() {
+  const data = await storyData(cur.id), box = $('rooms');
+  if (!data || !data.rooms.length) return;
+  box.innerHTML = '';
+  box.appendChild(Object.assign(document.createElement('h2'), { textContent: (nameOf(cur.id) || cur.id) + ' \u2014 discipline rooms' }));
+  const close = Object.assign(document.createElement('button'), { className: 'close', textContent: '\u00d7', title: 'Close' });
+  close.onclick = () => closeRooms();
+  box.appendChild(close);
+  data.rooms.forEach((room, i) => {
+    const b = document.createElement('button');
+    b.className = 'room';
+    const img = document.createElement('img');
+    img.src = CGS + 'rooms/cgs' + cur.id + '_' + room.room + '.webp';
+    img.onerror = () => img.remove();
+    const label = (room.name && (room.name[lang] || room.name.en)) || 'Room ' + room.room;
+    b.append(img, Object.assign(document.createElement('span'), { className: 'name', textContent: label }));
+    b.onclick = () => { box.hidden = true; startStory(i); };
+    box.appendChild(b);
+  });
+  box.onclick = e => { if (e.target === box) closeRooms(); };   // click the backdrop to close
+  box.hidden = false;
+}
+// Leave the picker: back to the outfit (restoring the UI if a scene was loaded).
+function closeRooms() {
+  $('rooms').hidden = true;
+  if (cur.cg) showPrefab(cur.stage);
+}
+$('storyback').onclick = () => { exitStory(); openRooms(); };   // the X in a room: back to the picker
 </script>
 </body>
 </html>
