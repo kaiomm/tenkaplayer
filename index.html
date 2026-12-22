@@ -69,7 +69,12 @@
   /* Discipline-room story: a full-screen background (op9) and a fade/flash overlay (op12) over the scene. */
   #storybg, #storybgB { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; background: #000;
     z-index: 0; pointer-events: none; opacity: 0; }   /* two layers behind the (transparent) scene canvas, for crossfades */
-  #storyfade { position: absolute; inset: 0; z-index: 2; pointer-events: none; opacity: 0; background: #000; }
+  #storyfade { position: absolute; inset: 0; z-index: 4; pointer-events: none; opacity: 0; background: #000; }   /* above the dialogue (z 3) and buttons: an op16 fade darkens the whole screen, UI included */
+  #storyblinds { position: absolute; inset: 0; z-index: 2; pointer-events: none; display: none; }   /* op9 type-2 vertical-blinds transition */
+  #storyblinds > div { position: absolute; inset: 0; background-size: cover; background-position: center; }
+  #dbg { position: absolute; top: 8px; left: 50%; transform: translateX(-50%); z-index: 5; pointer-events: none;
+    max-width: 94%; padding: 4px 10px; border-radius: 6px; background: rgba(10, 11, 14, .8); color: #d7e0ea;
+    font: 12px/1.4 ui-monospace, Menlo, Consolas, monospace; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   /* Discipline-room picker: one banner button per room (art from the game's cgs<cid>_<n>). */
   #rooms { position: absolute; inset: 0; z-index: 4; display: flex; flex-direction: column; align-items: center;
     justify-content: center; gap: 14px; background: rgba(10, 11, 14, .82); padding: 24px; }
@@ -115,7 +120,7 @@
   </div>
   <div id="msg"></div>
 </aside>
-<div id="stage"><div id="player"></div><canvas id="zones"></canvas><img id="storybgB" alt=""><img id="storybg" alt=""><div id="storyfade"></div><div id="rooms" hidden></div><div id="rail"></div><div id="platform" hidden></div><button id="menu" title="Settings" aria-label="Settings" aria-expanded="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button><div id="arrows"></div><button id="storyback" title="Back to rooms" aria-label="Back to rooms">&times;</button><div id="dialog" hidden><div class="who"></div><div class="text"></div></div></div>
+<div id="stage"><div id="player"></div><canvas id="zones"></canvas><img id="storybgB" alt=""><img id="storybg" alt=""><div id="storyfade"></div><div id="storyblinds"></div><div id="dbg" hidden></div><div id="rooms" hidden></div><div id="rail"></div><div id="platform" hidden></div><button id="menu" title="Settings" aria-label="Settings" aria-expanded="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button><div id="arrows"></div><button id="storyback" title="Back to rooms" aria-label="Back to rooms">&times;</button><div id="dialog" hidden><div class="who"></div><div class="text"></div></div></div>
 <div id="lowtex" hidden>Using lower-resolution textures because of this device's graphics limits. You can change this in the menu.</div>
 <script>
 const $ = id => document.getElementById(id);
@@ -125,8 +130,9 @@ const ASSET_HOST = 'https://assets.tenkaplanner.com/';   // Cloudflare R2 bucket
 const LOCAL = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname) || location.protocol === 'file:';
 const ASSETS = new URLSearchParams(location.search).get('assets') || (LOCAL ? 'assets/' : ASSET_HOST);
 // The CG scenes, stories, rooms, backgrounds and audio live under assets/cg/ (scenes/, stories/, rooms/, bg/,
-// bgm/, se/, voices/<cid>/). They are NOT uploaded with the rest, so on the public page cg/ 404s and - with no
-// scenes/index.json or stories/index.json - the CG and Room buttons stay hidden.
+// bgm/, se/, voices/<cid>/). These are now uploaded to the asset server too (update_cg.py; --no-upload skips
+// it), so the public page shows the CG and Room buttons and plays the rooms. The buttons stay hidden only for
+// a character with no scenes/index.json or stories/index.json entry.
 const CGS = ASSETS + 'cg/';
 const version = v => v ? '?v=' + v : '';
 
@@ -478,6 +484,7 @@ function stepChar(d) {
 document.addEventListener('keydown', e => {
   if ((e.target.closest && e.target.closest('input, select, textarea')) || e.altKey || e.ctrlKey || e.metaKey) return;
   if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { e.preventDefault(); stepChar(e.key === 'ArrowLeft' ? -1 : 1); }
+  if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && story) { e.preventDefault(); debugStep(e.key === 'ArrowDown' ? 1 : -1); }   // debug: single-step the story (down advances, up rewinds)
 });
 function renderArrows() {
   const bar = $('arrows');
@@ -755,9 +762,9 @@ function skinKey(sk, slotIndex, att) {
 }
 
 // An attachment key for a slot: its setup one, else the first one the current or default skin has.
-function slotKey(data, slotData) {
+function slotKey(data, slotData, skin) {
   if (slotData.attachmentName) return slotData.attachmentName;
-  const skin = player && player.skeleton && player.skeleton.skin;
+  skin = skin || (player && player.skeleton && player.skeleton.skin);
   for (const s of [skin, data.defaultSkin]) {
     const map = s && s.attachments[slotData.index];
     if (map) for (const k in map) return k;
@@ -779,7 +786,7 @@ function findSheet(data) {
   return sheets.sort((x, y) => rank(x) - rank(y))[0];
 }
 
-function faceGroups(data) {
+function faceGroups(data, skin = player && player.skeleton && player.skeleton.skin) {
   const out = [];
   const isMain = i => /^Emo_\d+$/.test(data.slots[i].name);
   const byPrefix = {};
@@ -802,7 +809,7 @@ function faceGroups(data) {
     const times = [...new Set([0, ...sheet.timelines.flatMap(t => Array.from(t.frames))])]
       .filter(t => t <= sheet.duration + 1e-6).sort((a, b) => a - b);
     const sk = new TK.Skeleton(data);   // scratch skeleton, current skin
-    if (player && player.skeleton && player.skeleton.skin) sk.setSkin(player.skeleton.skin);
+    if (skin) sk.setSkin(skin);
     times.forEach((time, k) => {
       sk.setToSetupPose();
       sheet.apply(sk, time, time, false, [], 1, TK.MixBlend.setup, TK.MixDirection.mixIn);
@@ -824,7 +831,7 @@ function faceGroups(data) {
   for (const n of ids) {
     if (seen.has(`Emo_${n}`)) continue;
     options.push({ label: `Emo_${n}`,
-      anim: attachmentPose(`Emo_${n}`, all, i => groupOf(data.slots[i]) === n ? slotKey(data, data.slots[i]) : null) });
+      anim: attachmentPose(`Emo_${n}`, all, i => groupOf(data.slots[i]) === n ? slotKey(data, data.slots[i], skin) : null) });
   }
   options.sort((x, y) => x.label.localeCompare(y.label));
   if (options.length) {
@@ -886,10 +893,9 @@ function applyGroups() {
 // The expression pose, minus the layers of its own group that the body animation animates over time:
 // 10094's AVG_Idle moves each expression's mouth (Emo_N_01), 10923's AVG_Hit flashes Emo_00.
 // Other groups' layers stay forced off, so a mouth from another expression never shows.
-function faceOver(body, pick) {
+function faceOver(body, pick, data = player.skeleton.data) {
   const n = (pick.label.match(FACE_SLOT) || [])[1];
   if (!body || n === undefined) return pick.anim;
-  const data = player.skeleton.data;
   const moving = new Set(body.timelines
     .filter(t => t instanceof TK.AttachmentTimeline && t.frames.length > 1
       && (data.slots[t.slotIndex].name.match(FACE_SLOT) || [])[1] === n)
@@ -1150,12 +1156,20 @@ let storyCids = [];                     // characters with a stories/<cid>.json 
 const storyCache = {};                  // cid -> Promise of its story data
 const two = n => String(n).padStart(2, '0');
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+// Debug stepper (up/down arrows): seeking = replaying instantly to reach an earlier step; dbgBusy serialises.
+let seeking = false, dbgBusy = false;
+// Human-readable op names for the debug HUD.
+const OP_NAMES = {
+  1: 'line', 2: 'actor show/hide/exit', 3: 'actor face', 9: 'background', 10: 'music', 11: 'sfx', 12: 'screen fade/flash/shake',
+  13: 'shake', 15: 'wait', 16: 'scene', 17: 'actor move/scale', 18: 'actor action', 22: 'camera roll', 23: 'anim loop', 24: 'face', 25: 'layer',
+  26: 'camera move/zoom', 29: 'event clips', 30: 'voice loop', 31: 'loop sfx', '-1': 'end room', '-2': 'wait for tap',
+};
 const storyData = cid => (storyCache[cid] ||= fetch(CGS + 'stories/' + cid + '.json').then(r => r.ok ? r.json() : null).catch(() => null));
 
 // The steps the player acts on.
 const STORY_OPS = {
-  9: ([bg, , color]) => showBg(bg, color, true),                   // background image / colour (crossfade)
-  12: ([type, color, msIn, msOut]) => fadeScreen(type, color, msIn, msOut),  // screen fade / flash
+  9: ([bg, trans, color]) => trans === 2 ? blindsTransition(bg, color) : showBg(bg, color, true),   // background: type 2 = vertical blinds, else crossfade
+  12: a => a[0] === 9 ? screenShake(Math.min(28, (a[1] || 0) * .05), a[2]) : fadeScreen(a[0], a[1], a[2], a[3]),  // [sub, strength, ms, ?]: 9 = whole-screen shake (strength 0-2000 ~px/20, capped; dur a[2]ms); 8/10 = fade / flash
   16: a => sceneStep(a),                                           // load the CG scene, show or hide it
   23: ([n, speed, loop, next]) => playLoop(n, speed, loop, next),  // animation loop
   24: ([n]) => setFace(n),                                         // face (skin Face_NN)
@@ -1170,8 +1184,10 @@ const STORY_OPS = {
   29: ([ch, lo, hi]) => setEventClips(ch, lo, hi),                 // clips for the skeleton's SE_0N events
   2: a => actorPose(...a),                                         // VN sprite: [slot, motion preset, fade] - fade in/out, preset 6 = exit left
   3: ([slot, n]) => actorFace(slot, n),                            // VN sprite: set face Emo_<n>
-  17: a => actorMove(...a),                                        // VN sprite: move / scale the actor
-  13: ([, amp, , ms]) => screenShake(amp, ms),                     // UI/screen shake (whole stage), e.g. on an impact
+  17: a => actorMove(...a),                                        // VN sprite: move / scale the actor; blocks so chained moves run in sequence
+  18: ([slot, play, then]) => actorAction(slot, play, then),       // VN sprite: play action anim (1 = hit, N>=11 = Act_N) then settle into `then`
+  13: ([slot, type, c, ms]) =>                                     // shake: 1 = actor vertical, 2 = actor horizontal, 3 = whole stage, 4 = continuous tremble (c>0 start, c=0 stop)
+        type === 1 ? actorShake(slot, 'y', ms) : type === 2 ? actorShake(slot, 'x', ms) : type === 3 ? screenShake(9, ms) : type === 4 ? actorTremble(slot, c > 0) : void 0,
 };
 
 // --- VN character sprites (opcodes 2/3/17). Slot 10 is the room's own character (cast[0]) and IS the main
@@ -1199,7 +1215,12 @@ async function showActor() {
 }
 // The VN shows the full figure (head to boots) over the room's backdrop, as in the game.
 const VN_FRAME = { cy: 40, height: 2950 };
-const EXTRA_XY = 1, EXTRA_SCALE = 1;   // op17 units -> world units / scale for extra actors (calibration)
+// op17 x/y and op2 slot positions are in the game's story canvas (UI_Avg, 1242 px wide, found by Dumper); scale to world units.
+const GAME_CANVAS_W = 1242, EXTRA_XY = VN_FRAME.height * GAME_FRAME.aspect / GAME_CANVAS_W, EXTRA_SCALE = 1;
+const SLOT_X = { 0: 400, 1: 0, 2: -400 };   // op2 arg b -> slot: 0 = right, 1 = middle, 2 = left (UI_Avg GrpCharacter)
+const slotGameX = b => SLOT_X[b] != null ? SLOT_X[b] : 0;   // unknown/junk b -> middle
+const slotX = b => slotGameX(b) * EXTRA_XY;                 // in world units
+const ENTER_MS = 900;   // op2 type 3/4 entrance slide duration; the script waits for it before the next step
 function actorFrame(cid) {
   const [px, py, sx, sy] = poseOf(cid || cur.id, '0'), ax = Math.abs(sx) || 1, syy = sy || 1;
   const h = VN_FRAME.height, w = h * GAME_FRAME.aspect;
@@ -1209,37 +1230,69 @@ function actorFrame(cid) {
 // Lazily build the extra actor for a slot (11, 12, ...) from its cast member's model. Cached in story.actors.
 async function ensureExtra(slot) {
   const r = story.actors[slot] || (story.actors[slot] = {});
-  if (r.extra || r.loading) return r.extra || null;
+  if (r.extra) return r.extra;
+  if (r.loading) return r.loading;          // a build is already in flight (e.g. op3 started it): await the same one
   const cid = story.cast && story.cast[slot - 10], m = cid && modelFor(cid, '0');
   if (!m) return null;                      // the cast member has no model (speak-only)
-  r.loading = true;
-  const a = await player.makeActor(m);
-  r.loading = false;
-  if (!a || !story || cur.cg) return null;
-  const data = a.skeleton.data;
-  const skin = data.skins.some(k => k.name === 'Lv1') ? 'Lv1' : (data.skins.find(k => k.name !== 'default') || { name: 'default' }).name;
-  a.skeleton.setSkinByName(skin); a.skeleton.setSlotsToSetupPose();
-  const anim = data.findAnimation('AVG_Idle') || data.findAnimation('Idle') || data.animations[0];
-  if (anim) a.animationState.setAnimationWith(0, anim, true);
-  const [, , sx] = poseOf(cid, '0');
-  a.flip = sx < 0; a.x = 0; a.y = 0; a.scale = EXTRA_SCALE; a.alpha = 0; a.visible = true;
-  r.extra = a; player.extras.push(a);
-  return a;
+  const build = (async () => {
+    const a = await player.makeActor(m);
+    if (!a || !story || cur.cg) return null;
+    const data = a.skeleton.data;
+    const skin = data.skins.some(k => k.name === 'Lv1') ? 'Lv1' : (data.skins.find(k => k.name !== 'default') || { name: 'default' }).name;
+    a.skeleton.setSkinByName(skin); a.skeleton.setSlotsToSetupPose();
+    const anim = data.findAnimation('AVG_Idle') || data.findAnimation('Idle') || data.animations[0];
+    if (anim) a.animationState.setAnimationWith(0, anim, true);
+    const [, , sx] = poseOf(cid, '0');
+    a.flip = sx < 0; a.x = 0; a.y = 0; a.scale = EXTRA_SCALE; a.alpha = 0; a.visible = true;
+    r.extra = a; player.extras.push(a);
+    if (r.face != null) applyActorFace(a, r.face);   // op3 arrived before the actor finished loading
+    return a;
+  })();
+  r.loading = build;
+  try { return await build; } finally { r.loading = null; }
 }
-// op2 [slot, type, b]: type 2 = hide, 6 = exit left, otherwise show/appear (fade in). b (fade/stage) unused.
-function actorPose(slot, type) {
+// op2 [slot, type, b]: b picks the slot (0 = right, 1 = middle, 2 = left). 2 / 8 = hide (fade out in place);
+// 5 = exit right, 6 = exit left (slide off-screen, no fade); 3 = enter from the right, 4 = enter from the left
+// (slide in to slot b, no fade); 9 = on-screen effect of unknown meaning (left alone); 1 / 7 / other = show (fade in at slot b).
+function actorPose(slot, type, b) {
   if (cur.cg) return;
-  if (slot === 10) {
-    if (type === 2) fadeMain(0);
-    else { fadeMain(1); if (type === 6) actorMove(10, -2800, -view.y, view.zoom * 100, 500); }
+  if (slot === 10) {   // slot 10 is the camera: an exit pans the view so the actor leaves frame
+    if (type === 2 || type === 8) { fadeMain(0); return; }
+    fadeMain(1);
+    if (type === 5) actorMove(10, 2800, -view.y, view.zoom * 100, 500);        // exit right
+    else if (type === 6) actorMove(10, -2800, -view.y, view.zoom * 100, 500);  // exit left
     return;
   }
-  if (type === 2) { const r = story.actors[slot]; if (r && r.extra) tweenAlpha(r.extra, 0); return; }
-  ensureExtra(slot).then(a => { if (a && story && !cur.cg) tweenAlpha(a, 1); });
+  const r = story.actors[slot], a = r && r.extra;
+  if (type === 2 || type === 8) { if (a) tweenAlpha(a, 0); return; }   // hide where it stands
+  if (type === 5 || type === 6) {                                      // slide the actor off-screen (no fade), then hide
+    if (a) { a.exited = true; const w = VN_FRAME.height * GAME_FRAME.aspect, ms = 500;
+      actorMove(slot, a.x + (type === 5 ? w : -w), a.y, a.scale * 100, ms);
+      if (seeking) a.visible = false;                                  // snap during a debug rewind-replay
+      else { a._at = (a._at || 0) + 1; const token = a._at; setTimeout(() => { if (token === a._at) a.visible = false; }, ms); } }
+    return;
+  }
+  if (type === 3 || type === 4) {                                      // enter: slide in to slot b, no fade (3 = from the right, 4 = from the left)
+    return ensureExtra(slot).then(x => {
+      if (!x || !story || cur.cg) return;
+      const w = VN_FRAME.height * GAME_FRAME.aspect;
+      x.exited = false; x.alpha = 1; x.visible = true; x.y = 0; x.scale = EXTRA_SCALE;   // appears without fading
+      if (!seeking) x.x = slotX(b) + (type === 3 ? w : -w);           // start off the right (3) / left (4) edge
+      return actorMove(slot, slotGameX(b), 0, EXTRA_SCALE * 100, seeking ? 0 : ENTER_MS, 0, 0, true);   // slide to slot b; the script waits for the whole slide (snaps when seeking)
+    });
+  }
+  if (type === 9) return;   // an actor already on screen; op2 type 9's effect is unknown - leave it be
+  return ensureExtra(slot).then(x => {   // show / appear: fade in at slot b
+    if (!x || !story || cur.cg) return;
+    x._mt = (x._mt || 0) + 1; x.x = slotX(b); x.y = 0; x.scale = EXTRA_SCALE; x.exited = false;
+    if (!x.visible) x.alpha = 0;   // re-appearing from off-screen/hidden: fade up from nothing (an exit leaves alpha at 1)
+    tweenAlpha(x, 1);
+  });
 }
 let fadeTokenMain = 0;
 function fadeMain(to) {   // fade the main model via its own skeleton alpha
   const sk = player.skeleton; if (!sk) return;
+  if (seeking) { sk.color.a = to; return; }   // instant during a debug rewind-replay
   fadeTokenMain++; const token = fadeTokenMain, t0 = performance.now(), from = sk.color.a, ms = 400;
   const tick = now => { if (token !== fadeTokenMain || player.skeleton !== sk) return;   // stop if the model was swapped (e.g. the CG scene loaded) - never fade the new one
     const t = Math.min(1, (now - t0) / ms); sk.color.a = from + (to - from) * t;
@@ -1247,6 +1300,7 @@ function fadeMain(to) {   // fade the main model via its own skeleton alpha
   requestAnimationFrame(tick);
 }
 function tweenAlpha(a, to) {   // fade an extra actor
+  if (seeking) { a.alpha = to; a.visible = to > 0; return; }   // instant during a debug rewind-replay
   a._at = (a._at || 0) + 1; const token = a._at, t0 = performance.now(), from = a.alpha == null ? 0 : a.alpha, ms = 400;
   a.visible = true;
   const tick = now => { if (token !== a._at) return;
@@ -1254,40 +1308,112 @@ function tweenAlpha(a, to) {   // fade an extra actor
     if (t < 1) requestAnimationFrame(tick); else if (to === 0) a.visible = false; };
   requestAnimationFrame(tick);
 }
-// The game darkens the VN actor on lines she is not speaking (no opcode drives it - it follows the line's speaker).
-function setActorDim(dim) { $('player').style.filter = dim ? 'brightness(.5)' : 'none'; }
-function actorFace(slot, n) {
-  if (cur.cg || slot !== 10 || !groups) return;   // extras keep their idle face for now (per-extra op3 is a follow-up)
-  const label = 'Emo_' + two(n);
-  for (const g of groups) if (g.options.some(o => o.label === label)) cur.face[g.name] = label;
-  applyGroups();
+// The game lights the speaking actor and darkens the others (no opcode drives it - it follows the line's speaker).
+// Done per actor via each skeleton's own tint, so in a multi-actor scene only the non-speakers dim (a whole-canvas
+// CSS filter would dim the speaking extra too, since the extras share the main model's canvas).
+function dimTint(sk, lit) { if (sk && sk.color) { const v = lit ? 1 : .5; sk.color.r = v; sk.color.g = v; sk.color.b = v; } }
+function setActorDim(speaker) {
+  $('player').style.filter = 'none';                       // dimming is per-skeleton now, not a whole-canvas filter
+  dimTint(player && player.skeleton, speaker === 10);      // the main model is slot 10
+  if (!story) return;
+  const n = story.cast ? story.cast.length : 0;
+  for (let slot = 11; slot < 10 + n; slot++) {
+    const a = story.actors[slot] && story.actors[slot].extra;
+    if (a) dimTint(a.skeleton, speaker === slot);
+  }
 }
-// op17 [slot, x, y, scale%, ms, ease]: slot 10 moves the camera; an extra moves/scales in world space. Tweened over ms.
-let actorToken = 0;
-function actorMove(slot, x, y, scale, ms) {
+function actorFace(slot, n) {
   if (cur.cg) return;
-  const ease = (t0, ms, step) => {   // run an eased tween, calling step(e) each frame
+  if (slot === 10) {
+    if (!groups) return;
+    const label = 'Emo_' + two(n);
+    for (const g of groups) if (g.options.some(o => o.label === label)) cur.face[g.name] = label;
+    applyGroups();
+    return;
+  }
+  const r = story.actors[slot];
+  if (r) r.face = n;                 // remember it, so a (re)build or body-anim change keeps the expression
+  const a = r && r.extra;
+  if (a) applyActorFace(a, n);
+  else return ensureExtra(slot).then(x => { if (x && story && !cur.cg) applyActorFace(x, n); });
+}
+// Overlay expression Emo_<n> on an extra actor's own face layers. Its AVG_Idle carries no face keys, so the
+// expression pose sits on a track above the body (one per face group, as applyGroups does for the main model).
+function applyActorFace(a, n) {
+  const data = a.skeleton.data;
+  const g = a._fg || (a._fg = faceGroups(data, a.skeleton.skin));
+  const label = 'Emo_' + two(n);
+  const body = (a.animationState.getCurrent(0) || {}).animation;
+  g.forEach((grp, gi) => {
+    const pick = grp.options.find(o => o.label === label);
+    if (pick) a.animationState.setAnimationWith(gi + 1, faceOver(body, pick, data), true);
+  });
+}
+// op17 [slot, x, y, scale%, ms, ease, delay]: slot 10 moves the camera; an extra moves/scales in world space, tweened
+// over ms. Blocking model (Dumper, inferred): a single move does NOT hold the script, but a new move on an actor that
+// is still moving waits for the previous move to finish, then starts and lets the script carry on (so a chain reaches
+// each waypoint, and whatever follows overlaps the last move). An op2 entry passes blockFull to wait for the whole slide.
+let actorToken = 0, viewMoving = null;
+function actorMove(slot, x, y, scale, ms, ease_, delay_, blockFull) {
+  if (cur.cg) return Promise.resolve();
+  const ease = (stop, ms, step) => new Promise(res => {   // run an eased tween, calling step(e) each frame; resolve at the end
     const t1 = performance.now();
-    const tick = now => { const t = Math.min(1, (now - t1) / ms), e = t < .5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2; if (t0()) return; step(e); if (t < 1) requestAnimationFrame(tick); };
+    const tick = now => { const t = Math.min(1, (now - t1) / ms), e = t < .5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2;
+      if (stop()) return res(); step(e); if (t < 1) requestAnimationFrame(tick); else res(); };
     requestAnimationFrame(tick);
+  });
+  // wait for this actor's prior move to finish, start the new one, and (only for an entry) wait for it too
+  const serialize = async (getPrior, setMoving, run) => {
+    const prior = getPrior();
+    if (prior) await prior;
+    const done = run();
+    setMoving(done); done.then(() => { if (getPrior() === done) setMoving(null); });
+    if (blockFull) await done;
   };
   if (slot === 10) {
     const to = { zoom: (scale || 100) / 100, x: -(x || 0), y: -(y || 0) };
-    actorToken++;
-    if (!ms) { view.zoom = to.zoom; view.x = to.x; view.y = to.y; return; }
-    const token = actorToken, from = { zoom: view.zoom, x: view.x, y: view.y };
-    ease(() => token !== actorToken || !story || cur.cg, ms, e => {
-      view.zoom = from.zoom + (to.zoom - from.zoom) * e; view.x = from.x + (to.x - from.x) * e; view.y = from.y + (to.y - from.y) * e;
-    });
-    return;
+    const run = () => {
+      actorToken++;
+      if (!ms || seeking) { view.zoom = to.zoom; view.x = to.x; view.y = to.y; return Promise.resolve(); }
+      const token = actorToken, from = { zoom: view.zoom, x: view.x, y: view.y };
+      return ease(() => token !== actorToken || !story || cur.cg, ms, e => {
+        view.zoom = from.zoom + (to.zoom - from.zoom) * e; view.x = from.x + (to.x - from.x) * e; view.y = from.y + (to.y - from.y) * e;
+      });
+    };
+    return serialize(() => viewMoving, v => viewMoving = v, run);
   }
   const r = story.actors[slot], a = r && r.extra;
-  if (!a) return;
+  if (!a) return Promise.resolve();
   const to = { x: (x || 0) * EXTRA_XY, y: (y || 0) * EXTRA_XY, scale: (scale || 100) / 100 * EXTRA_SCALE };
-  a._mt = (a._mt || 0) + 1; const token = a._mt;
-  if (!ms) { a.x = to.x; a.y = to.y; a.scale = to.scale; return; }
-  const from = { x: a.x, y: a.y, scale: a.scale };
-  ease(() => token !== a._mt, ms, e => { a.x = from.x + (to.x - from.x) * e; a.y = from.y + (to.y - from.y) * e; a.scale = from.scale + (to.scale - from.scale) * e; });
+  const run = () => {
+    a._mt = (a._mt || 0) + 1; const token = a._mt;
+    if (!ms || seeking) { a.x = to.x; a.y = to.y; a.scale = to.scale; return Promise.resolve(); }
+    const from = { x: a.x, y: a.y, scale: a.scale };
+    return ease(() => token !== a._mt, ms, e => { a.x = from.x + (to.x - from.x) * e; a.y = from.y + (to.y - from.y) * e; a.scale = from.scale + (to.scale - from.scale) * e; });
+  };
+  return serialize(() => a._moving, v => a._moving = v, run);
+}
+// op18 [slot, play, then] (Dumper): play one action anim, then settle into another (looping). 0 = AVG_Idle,
+// 1 = AVG_Hit, N >= 11 = Act_N (fall back to idle if the model lacks the clip). A hit/idle "then" (0-3) settles
+// to idle - looping a hit looks odd. The body anim is track 0 (faces sit on tracks above), so re-apply the face.
+function actorAction(slot, play, then) {
+  if (cur.cg) return;
+  const actClip = (data, n) => n >= 11 ? data.findAnimation('Act_' + n)                 // Act_11, Act_12, ...
+                 : (n === 1 || n === 2 || n === 7) ? (data.findAnimation('AVG_Hit') || data.findAnimation('Hit'))
+                 : null;   // 0 (and anything unmapped) has no transient clip
+  const go = a => {
+    if (!a || !story || cur.cg) return;
+    const data = a.skeleton.data;
+    const idle = data.findAnimation('AVG_Idle') || data.findAnimation('Idle') || data.animations[0];
+    const settle = (then >= 11 ? actClip(data, then) : null) || idle;   // then 0-3 (or a missing clip) -> idle
+    const act = actClip(data, play) || idle;
+    if (seeking || play === 0) a.animationState.setAnimationWith(0, settle, true);   // no transient: just hold the settle anim
+    else { a.animationState.setAnimationWith(0, act, false); a.animationState.addAnimationWith(0, settle, true, 0); }
+    const rr = story.actors[slot];
+    if (rr && rr.face != null) applyActorFace(a, rr.face);   // keep the expression on top of the new body anim
+  };
+  const r = story.actors[slot], a = r && r.extra;
+  if (a) go(a); else ensureExtra(slot).then(go);
 }
 
 // The story backdrop (an avgbg image, else a flat colour) sits behind the transparent scene canvas, so it
@@ -1302,6 +1428,7 @@ function paintBg(el, bg, color) {
 // and the new one fades in over it - a crossfade (op9 changes, e.g. the fade to black, are not clean cuts).
 function showBg(bg, color, fade) {
   const top = $('storybg'), bot = $('storybgB');
+  if (seeking) fade = false;   // instant during a debug rewind-replay
   if (fade) {
     bot.src = top.src; bot.style.background = top.style.background; bot.style.opacity = '1';
     paintBg(top, bg, color);
@@ -1315,10 +1442,58 @@ function showBg(bg, color, fade) {
 function revealScene() { const el = $('player'); el.style.transition = 'none'; el.style.filter = 'none'; el.style.opacity = '1'; }   // show the scene (over the backdrop)
 function hideScene() { const el = $('player'); el.style.transition = 'none'; el.style.filter = 'none'; el.style.opacity = '0'; }     // hide the scene, leaving the backdrop
 
-// op13: a screen/UI shake - the whole stage jitters and decays. Shakes the UI, not the character alone.
+// op9 type 2: a vertical-blinds transition. The screen is cut into slats; each slat's opaque band grows from
+// its right edge leftward (a leftward sweep). The slats close over the picture to BLACK, then the same sweep
+// runs again with the NEW backdrop, so the blinds "close twice" - once to black, once to reveal (per the game).
+const BLIND_SLATS = 12, BLIND_MS = 1250, BLIND_HOLD = 150, BLIND_SPREAD = 0.78;
+let blindToken = 0;
+function blindMask(p) {   // p 0..1 global progress; each slat fills with #000 from its LEFT edge, staggered left->right
+  const sw = 100 / BLIND_SLATS, S = BLIND_SPREAD, stops = [];
+  for (let i = 0; i < BLIND_SLATS; i++) {
+    const c = BLIND_SLATS > 1 ? i / (BLIND_SLATS - 1) : 0;
+    const f = Math.max(0, Math.min(1, (p - c * S) / (1 - S)));   // this slat's closed fraction (leftmost leads)
+    const L = i * sw, B = L + f * sw, R = L + sw;
+    stops.push(`#000 ${L.toFixed(3)}%`, `#000 ${B.toFixed(3)}%`, `transparent ${B.toFixed(3)}%`, `transparent ${R.toFixed(3)}%`);
+  }
+  return `linear-gradient(90deg, ${stops.join(', ')})`;
+}
+function blindClose(layer, ms, token) {   // grow the slats shut over ms (alpha mask: #000 band = layer shows)
+  return new Promise(res => {
+    const t0 = performance.now();
+    const tick = now => {
+      if (token !== blindToken) return res();
+      const t = Math.min(1, (now - t0) / ms), m = blindMask(t);
+      layer.style.webkitMaskImage = m; layer.style.maskImage = m;
+      if (t < 1) requestAnimationFrame(tick); else res();
+    };
+    requestAnimationFrame(tick);
+  });
+}
+function clearBlinds() { const box = $('storyblinds'); box.style.display = 'none'; box.innerHTML = ''; }
+async function blindsTransition(bg, color) {
+  if (seeking) { showBg(bg, color, false); return; }   // instant during a debug rewind-replay
+  const box = $('storyblinds'); box.innerHTML = ''; box.style.display = 'block';
+  const token = ++blindToken;
+  const layer = css => { const d = document.createElement('div'); d.style.cssText = css; d.style.webkitMaskImage = d.style.maskImage = blindMask(0); box.appendChild(d); return d; };
+  await blindClose(layer('background:#000;'), BLIND_MS, token);      // 1) close to black, slats sweeping left->right over the old picture
+  if (token !== blindToken || !story) { if (token === blindToken) clearBlinds(); return; }
+  showBg(bg, color, false);                                         // swap the real backdrop, hidden behind the black slats
+  const bgCss = bg ? `background:#000 center/cover no-repeat url("${CGS}bg/bg${pad4(bg)}.webp");`
+                   : `background:#${(((color || 0) >>> 0) & 0xffffff).toString(16).padStart(6, '0')};`;
+  await new Promise(r => setTimeout(r, BLIND_HOLD));                // brief hold on full black
+  if (token !== blindToken || !story) { if (token === blindToken) clearBlinds(); return; }
+  await blindClose(layer(bgCss), BLIND_MS, token);                  // 2) same sweep again, now revealing the new backdrop
+  if (token === blindToken) clearBlinds();
+}
+
+// op13 [slot, type, ...]: a shake. type 3 jitters the whole stage/UI (confirmed on 10012's grab); type 2
+// shakes just the given actor horizontally (confirmed on 10034 room 1: the character jitters side to side,
+// backdrop and dialogue still). Other types fall back to the stage shake.
 let shakeToken = 0;
-function screenShake(amp, ms) {
-  const el = $('stage'), A = Math.max(4, (amp || 3) * 3), dur = Math.max(300, ms || 300), t0 = performance.now();
+// A whole-stage jitter of ampPx pixels (peak), decaying over ms. Used by op13 type 3 and op12 subtype 9.
+function screenShake(ampPx, ms) {
+  if (seeking) return;   // a shake leaves no lasting state - skip during a debug rewind-replay
+  const el = $('stage'), A = Math.max(4, ampPx || 9), dur = Math.max(120, ms || 300), t0 = performance.now();
   shakeToken++; const token = shakeToken;
   const tick = now => {
     if (token !== shakeToken) return;
@@ -1330,6 +1505,60 @@ function screenShake(amp, ms) {
   };
   requestAnimationFrame(tick);
 }
+// Shake of one actor only, along one axis ('x' horizontal, 'y' vertical). The main (slot 10) is jittered
+// through the camera (view.x/view.y), so it moves against the static DOM backdrop; an extra is jittered on
+// its own world x/y. The game's curve (Com_HotTweenCurve in the UI_Avg prefab, found by Dumper2) is one full
+// swing of ~= -sin(2*pi*t): 0 -> -1 (at .25) -> +1 (at .75) -> 0, negative side first. Amplitude is in code
+// (not in the asset), so A is our own value.
+let viewShakeToken = 0;
+function actorShake(slot, axis, ms) {
+  if (seeking) return;   // a shake leaves no lasting state - skip during a debug rewind-replay
+  const A = 120, dur = Math.max(200, ms || 300), t0 = performance.now();   // ~world units (a sizeable swing)
+  const main = slot === 10;
+  const target = main ? view : (story.actors[slot] && story.actors[slot].extra);
+  if (!target) return;
+  const base = target[axis] || 0;
+  const token = main ? ++viewShakeToken : (target._sk = (target._sk || 0) + 1);
+  const live = () => main ? token === viewShakeToken : token === target._sk;
+  const tick = now => {
+    if (!live()) return;
+    const t = (now - t0) / dur;
+    if (t >= 1) { target[axis] = base; return; }
+    target[axis] = base - A * Math.sin(t * 2 * Math.PI);   // one swing, negative first (the game's curve)
+    requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+}
+// op13 type 4: a CONTINUOUS tremble - a bound/struggling character shaking in all directions, confirmed
+// in-game by the user. It runs until a stop step ([13, slot, 4, 0, ...]) or the scene changes. The x and y
+// buzz at slightly different frequencies so the motion covers every direction, not a straight line.
+let trembleToken = 0;
+function actorTremble(slot, on) {
+  if (seeking) return;   // continuous effect - skip during a debug rewind-replay
+  const main = slot === 10;
+  const target = main ? view : (story.actors[slot] && story.actors[slot].extra);
+  if (!target) return;
+  if (!on) {   // stop: end the loop and settle back to rest
+    trembleToken++;
+    if (target._trRest) { target.x = target._trRest.x; target.y = target._trRest.y; target._trRest = null; }
+    return;
+  }
+  if (target._trRest) return;   // already trembling - keep the running loop and its rest point
+  target._trRest = { x: target.x, y: target.y };
+  trembleToken++; const token = trembleToken, rest = target._trRest, t0 = performance.now(), A = 55;
+  const tick = now => {
+    if (token !== trembleToken || seeking || !story) return;
+    const e = (now - t0) / 1000;
+    target.x = rest.x + A * Math.sin(e * 57);            // ~9 Hz
+    target.y = rest.y + A * Math.sin(e * 71 + 1.3);      // ~11 Hz, offset phase -> all directions
+    requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+}
+function stopTremble() {   // kill any running tremble (main or extra) and settle the camera back
+  trembleToken++;
+  if (view._trRest) { view.x = view._trRest.x; view.y = view._trRest.y; view._trRest = null; }
+}
 
 // Screen fade / flash: cover the scene in a colour over msIn, then clear it over msOut (0 = hold).
 // Only types 8 (flash) and 10 (fade) are full-screen colour overlays; the others (9, 11, 12, ...) hold
@@ -1339,6 +1568,7 @@ function fadeScreen(type, color, msIn, msOut) {
   if (type !== 8 && type !== 10) return;
   const f = $('storyfade'), token = ++fadeToken;
   f.style.background = '#' + (((color || 0) >>> 0) & 0xffffff).toString(16).padStart(6, '0');
+  if (seeking) { f.style.transition = 'none'; f.style.opacity = msOut > 0 ? '0' : '1'; return; }   // instant: a flash ends clear, a hold ends covered
   f.style.transition = 'none';
   f.style.opacity = msIn ? getComputedStyle(f).opacity : '1';
   requestAnimationFrame(() => {
@@ -1353,7 +1583,7 @@ let rollToken = 0;
 function rollCamera(deg100, mode, ease, ms) {
   const to = -(deg100 || 0) / 100, from = player.roll || 0;   // the game rolls the other way
   rollToken++;
-  if (mode === 0 || !ms) { player.roll = to; return; }
+  if (mode === 0 || !ms || seeking) { player.roll = to; return; }
   const token = rollToken, t0 = performance.now();
   const tick = now => {
     if (token !== rollToken || !player) return;
@@ -1469,10 +1699,10 @@ function targetBox(x, y, z) {
   return { x: x * h / 51960 - width / 2, y: y * h / 51960 - height / 2, width, height };
 }
 function moveCamera(x, y, z, mode, ease, ms) {
-  if (mode === 5 || !(z > 0)) return;   // mode 5 (and z 0) is a screen shake, not a reframe
+  if (mode === 5 || z === 0) return;   // mode 5 (and z 0) is a screen shake, not a reframe; negative z is a valid tight close-up (z/45000 + 0.23)
   const to = targetBox(x, y, z), from = player.fitBox;
   camToken++;
-  if (!from || mode === 0 || !ms) { player.fitBox = to; return; }
+  if (!from || mode === 0 || !ms || seeking) { player.fitBox = to; return; }
   const token = camToken, t0 = performance.now(), a = { ...from };
   const tick = now => {
     if (token !== camToken || !player) return;
@@ -1496,7 +1726,7 @@ function showLine() {
   d.querySelector('.who').textContent = storyWho(L.speaker);
   d.querySelector('.text').textContent = line[lang] || line.en || '';
   d.hidden = false;
-  if (!cur.cg) setActorDim(L.speaker !== 10);   // dim the VN actor while someone else (narration/the protagonist) speaks
+  if (!cur.cg) setActorDim(L.speaker);   // light the speaking actor, dim the rest (narration/protagonist dims all)
 }
 
 async function advance() {
@@ -1505,6 +1735,11 @@ async function advance() {
   s.busy = true;
   while (s === story && s.at < s.steps.length) {
     const [op, ...args] = s.steps[s.at++];
+    if (s.fadeInPending && (op === 1 || op === 15 || op === -2)) {   // op16 self-fade: reveal now the framing/setup steps have run
+      const hex = s.fadeInPending; s.fadeInPending = null;
+      await sceneFade(hex, 0, SCENE_FADE_MS);
+      if (s !== story) break;
+    }
     if (op === 1) {   // a line: show it, play its voice (explicit a[4], else se<textid>_jp when voiced), wait for the tap
       s.cur = { speaker: args[0], textid: args[2] };
       s.waiting = true; showLine();
@@ -1525,13 +1760,63 @@ async function advance() {
   s.busy = false;
 }
 
-// A tap advances the dialogue while a line is waiting.
+// A tap advances the dialogue while a line is waiting. In debug mode (entered with the up/down arrows) a tap
+// leaves debug mode and resumes normal auto-play from the current step - the arrows single-step, the tap plays on.
 function storyTap() {
-  if (!story || !story.waiting) return false;
+  if (!story) return false;
+  if (story.debug) { story.debug = false; $('dbg').hidden = true; story.waiting = false; $('dialog').hidden = true; advance(); return true; }
+  if (!story.waiting) return false;
   story.waiting = false;
-  $('dialog').hidden = true;
-  advance();
+  advance();   // the dialogue box stays up showing the last line (a scene change / next line hides or updates it)
   return true;
+}
+
+// --- Debug stepper (up/down arrows). Down runs the next op with its animation and sound; up rewinds one op
+// by rebuilding the room and replaying the earlier ops instantly (seeking). A small HUD shows the step.
+const SOUND_OPS = new Set([10, 11, 31, 30]);
+async function runStep(instant) {   // execute the step at story.at and advance past it; returns the step
+  const s = story; if (!s || s.at >= s.steps.length) return null;
+  const step = s.steps[s.at], [op, ...args] = step; s.at++;
+  s.waiting = false;
+  if (s.fadeInPending && (op === 1 || op === 15 || op === -2)) {   // op16 self-fade: reveal before the next line/wait/gate
+    const hex = s.fadeInPending; s.fadeInPending = null;
+    if (instant) sceneFade(hex, 0, 0); else await sceneFade(hex, 0, SCENE_FADE_MS);
+  }
+  if (op === 1) { s.cur = { speaker: args[0], textid: args[2] }; showLine(); if (!instant) playVoice(args[3] === 1 ? args[2] : 0); }
+  else if (op === -2 || op === -1) { /* gate / end: in the stepper these just stop here (no wait, no room-end) */ }
+  else if (op === 15) { /* a timing wait: instant when stepping, so it never blocks the keys */ }
+  else if (instant && SOUND_OPS.has(op)) { /* skip sounds during an instant replay */ }
+  else { try { await STORY_OPS[op]?.(args); } catch (e) {} }
+  return step;
+}
+async function seekTo(n) {   // make exactly steps [0, n) have run, by rebuilding the room and replaying instantly
+  const s = story; if (!s) return;
+  const room = s.room;
+  n = Math.max(0, Math.min(s.steps.length, n));
+  await startStory(room, true);   // rebuild to step 0 without auto-advancing
+  if (!story) return;
+  story.debug = true;
+  for (let slot = 11; slot < 10 + (story.cast ? story.cast.length : 0); slot++) await ensureExtra(slot);   // preload extras so replayed ops apply at once (no mid-load races)
+  if (!story) return;
+  seeking = true;
+  try { while (story && story.at < n) await runStep(true); } finally { seeking = false; }
+}
+async function debugStep(dir) {
+  if (!story || dbgBusy) return;
+  dbgBusy = true;
+  try {
+    story.debug = true;
+    if (dir > 0) await runStep(false); else await seekTo(Math.max(0, story.at - 1));
+  } finally { dbgBusy = false; }
+  showDbg();
+}
+function showDbg() {
+  const el = $('dbg');
+  if (!story || !story.debug) { el.hidden = true; return; }
+  const idx = story.at - 1, step = story.steps[idx];
+  el.hidden = false;
+  el.textContent = step ? `#${idx} / ${story.steps.length - 1}   op${step[0]} ${OP_NAMES[step[0]] || '?'}   [${step.join(', ')}]`
+                        : `start   (0 / ${story.steps.length - 1})`;
 }
 
 async function loadScene(id) {
@@ -1542,11 +1827,43 @@ async function loadScene(id) {
   story.scene = s;
   initLayers();
 }
-// op16: load the scene, then show it (over the backdrop) or hide it (leaving the backdrop).
-async function sceneStep([id, show]) {
-  await loadScene(id);
+// Leave the CG scene, back to the room's VN sprites / backdrop (reload the main model, hidden; op2 steps fade it in).
+async function sceneToSprites() {
+  if (!cur.cg) return;
+  await showActor();
+}
+// The #storyfade cover, tweened for an op16 self-fade transition (fade to the colour, swap, fade back).
+const SCENE_FADE_MS = 1000;   // op16 self-fade each way, linear (Dumper measured ~1.0s out / ~1.0s in on 10341, no real hold)
+let sceneFadeToken = 0;
+function sceneFade(hex, to, ms) {   // rAF-tween the #storyfade cover opacity (consistent with the other tweens)
+  const f = $('storyfade'); f.style.background = '#' + hex; f.style.transition = 'none';
+  if (seeking || !ms) { f.style.opacity = String(to); return Promise.resolve(); }
+  const token = ++sceneFadeToken, t0 = performance.now(), from = parseFloat(f.style.opacity) || 0;
+  return new Promise(res => {
+    const tick = now => {
+      if (token !== sceneFadeToken) return res();
+      const t = Math.min(1, (now - t0) / ms);
+      f.style.opacity = String(from + (to - from) * t);
+      if (t < 1) requestAnimationFrame(tick); else res();
+    };
+    requestAnimationFrame(tick);
+  });
+}
+// op16 [scene, transition, colour, camX, camY, camZ, roll, visible] (Dumper): scene 0 = back to the sprites/backdrop;
+// transition 1 = op16 fades itself (0 = the script does its own fade with op12); colour = the cover (black unless a
+// real colour); visible (LAST arg) = show / hide. A self-fade covers to the colour, swaps while covered, then reveals
+// before the next line / wait / gate - so the scene appears already at the close-up framing the following op22/op26 set.
+async function sceneStep([scene, transition, color, camX, camY, camZ, roll, visible]) {
+  stopTremble();   // a type-4 tremble clears on the transition to the next scene (confirmed in-game)
+  const show = scene !== 0 && visible !== 0;
+  const selfFade = transition !== 0;
+  const col = (color >>> 0) & 0xffffff, hex = col >= 0x202020 ? col.toString(16).padStart(6, '0') : '000000';   // tiny values are typos -> black
+  if (selfFade && !seeking) await sceneFade(hex, 1, SCENE_FADE_MS);   // cover to the fade colour (a showing line darkens under it)
   if (!story) return;
-  if (show) revealScene(); else hideScene();
+  $('dialog').hidden = true;   // a scene change clears the dialogue: the scene shows no text box before the next line
+  if (show) { await loadScene(scene); if (!story) return; revealScene(); }
+  else { await sceneToSprites(); if (!story) return; }
+  if (selfFade && !seeking) story.fadeInPending = hex;   // reveal after the framing / setup steps run (see advance / runStep)
 }
 
 // op-1: the game fades to black and ends the room. Fade the overlay, then exit and return to the room list.
@@ -1566,22 +1883,29 @@ function exitStory() {
   story = null;
   if (player) { player.roll = 0; player.config.backgroundColor = $('bgc').value + 'ff'; }   // opaque again for the outfit
   shakeToken++; $('stage').style.transform = '';   // stop any screen shake
+  stopTremble();                                     // stop any type-4 tremble
+  blindToken++; clearBlinds();                       // stop any in-flight blinds transition
   if (player) player.extras.length = 0;             // drop any VN extra actors
   $('player').style.transition = 'none'; $('player').style.filter = 'none'; $('player').style.opacity = '1';
+  dimTint(player && player.skeleton, true);   // relight the main model for the normal outfit viewer
   document.body.classList.remove('story-playing');
   $('dialog').hidden = true;
   $('rooms').hidden = true;
   $('storybg').style.opacity = '0'; $('storybgB').style.opacity = '0';
   $('storyfade').style.opacity = '0';
+  $('dbg').hidden = true;
 }
 
 // Enter the character's discipline room (0-based). Loads its scene, then runs the script.
-async function startStory(roomIndex) {
+// noAuto (used by the debug rewind) rebuilds the room without starting music or auto-advancing.
+async function startStory(roomIndex, noAuto) {
   const data = await storyData(cur.id);
   if (!data || !data.rooms[roomIndex]) return;
   const room = data.rooms[roomIndex], scene = scenesNow().find(s => s.id === room.scene) || (cgs[cur.id] || []).find(s => s.id === room.scene);
   if (!scene) return;
   camToken++; fadeToken++; rollToken++;
+  shakeToken++; viewShakeToken++; blindToken++; clearBlinds(); stopTremble(); $('stage').style.transform = '';   // a clean slate (also on a debug-rewind rebuild)
+  if (player) player.extras.length = 0;   // a fresh room has no VN extras yet; without this a rewind rebuild piles new extras onto the old ones
   stopStorySound();
   const token = {};
   const steps = data.scripts[room.script];
@@ -1594,7 +1918,7 @@ async function startStory(roomIndex) {
   document.body.classList.add('story-playing');   // hide the player UI, show the back button, drop the dialog
   player.config.backgroundColor = '00000000';     // transparent clear, so the backdrop shows in the gaps
   showBg(room.bg || 0, 0);               // the room-open background (savg header, same numbers as op9); op9 changes it later
-  playMusic(room.bgm);                    // the room-open music (savg header, same numbers as op10); op10 changes it later
+  if (!noAuto) playMusic(room.bgm);      // the room-open music (savg header, same numbers as op10); op10 changes it later
   if (hasActor) {                        // VN intro: the character's own model, hidden until op2 fades her in
     await showActor();
     if (!story || story.token !== token) return;
@@ -1605,7 +1929,7 @@ async function startStory(roomIndex) {
     initLayers();
     hideScene();
   }
-  advance();
+  if (noAuto) { story.debug = true; showDbg(); } else advance();
 }
 
 // The room picker: one banner button per discipline room (art cgs<cid>_<n> from the game, placed in
