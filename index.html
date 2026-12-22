@@ -1396,8 +1396,23 @@ function playVoiceClip(n, loop) {
   a.play().catch(() => {});
   return a;
 }
-function playVoice(n) { stopClip('voice'); if (n) storySound.voice = playVoiceClip(n); }           // a line's voice, once
-function playVoiceLoop(n) { stopClip('vloop'); if (n) storySound.vloop = playVoiceClip(n, true); }  // the character's continuous voice (op30), until 0 stops it
+// A line's voice (op1) and the character's voice loop (op30) must not sound together: the line's voice pauses
+// the loop while it plays, and the loop resumes when the line's voice ends (or a non-voiced line follows).
+function voicePlaying() { const v = storySound.voice; return !!v && !v.paused && !v.ended; }
+function resumeLoop() { if (storySound.vloop && storySound.vloop.paused && soundOn()) storySound.vloop.play().catch(() => {}); }
+function playVoice(n) {   // a line's voice, once
+  stopClip('voice');
+  if (!n) { resumeLoop(); return; }                   // a non-voiced line: let the loop keep going
+  if (storySound.vloop) storySound.vloop.pause();      // duck the loop while the line's voice plays
+  storySound.voice = playVoiceClip(n);
+  if (storySound.voice) storySound.voice.addEventListener('ended', resumeLoop);
+}
+function playVoiceLoop(n) {   // the character's continuous voice (op30), until 0 stops it
+  stopClip('vloop');
+  if (!n) return;
+  storySound.vloop = playVoiceClip(n, true);
+  if (storySound.vloop && voicePlaying()) storySound.vloop.pause();   // a line's voice is playing - stay muted until it ends
+}
 function setEventClips(ch, lo, hi) { storySound.se[ch] = (lo || hi) ? [Math.min(lo, hi), Math.max(lo, hi)] : null; }
 function fireEvent(name) {
   const m = /SE_0?(\d+)/.exec(name || '');
