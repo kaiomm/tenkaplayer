@@ -45,6 +45,9 @@
   #rail .txt { display: block; width: 56px; font-size: 22px; text-align: center; }
   #rail .dim { opacity: .4; }
   #rail button:hover { opacity: 1; }
+  #roomsbtn { position: absolute; top: 12px; right: 14px; z-index: 2; }   /* the discipline-rooms button, top-right of the character screen */
+  #roomsbtn button { background: none; border: none; padding: 0; cursor: pointer; color: #fff; }
+  #roomsbtn img { width: 56px; height: 48px; object-fit: contain; display: block; filter: drop-shadow(0 1px 2px rgba(0,0,0,.6)); }
   #platform { position: absolute; top: 10px; left: 50%; transform: translateX(-50%); display: flex; gap: 8px; z-index: 2; }
   #platform button { opacity: .4; filter: grayscale(.6); }
   #platform button.on { opacity: 1; filter: none; }
@@ -87,10 +90,10 @@
   #rooms .room .name { left: auto; right: 12px; text-align: right; }   /* the room's own name, bottom-right */
   /* While a discipline room plays: hide the player UI, drop the dialog, and show a back button. */
   #storyback { position: absolute; top: 12px; right: 14px; z-index: 3; display: none; width: 40px; height: 40px;
-    border-radius: 50%; border: none; background: rgba(20, 21, 26, .7); color: #fff; font-size: 24px; line-height: 1;
-    cursor: pointer; }
-  body.story-playing #rail, body.story-playing #arrows, body.story-playing #menu, body.story-playing #platform { display: none; }
-  body.story-playing #storyback { display: block; }
+    align-items: center; justify-content: center; border-radius: 50%; border: none; background: rgba(20, 21, 26, .7);
+    color: #fff; font-size: 24px; line-height: 1; cursor: pointer; }
+  body.story-playing #rail, body.story-playing #roomsbtn, body.story-playing #arrows, body.story-playing #menu, body.story-playing #platform { display: none; }
+  body.story-playing #storyback { display: flex; }   /* flex-centres the X glyph */
   body.story-playing #dialog { bottom: 24px; }
   #lines .row button { flex: none; }
   #lowtex { position: fixed; left: 50%; bottom: 26px; transform: translateX(-50%); z-index: 2; width: max-content;
@@ -120,7 +123,7 @@
   </div>
   <div id="msg"></div>
 </aside>
-<div id="stage"><div id="player"></div><canvas id="zones"></canvas><img id="storybgB" alt=""><img id="storybg" alt=""><div id="storyfade"></div><div id="storyblinds"></div><div id="dbg" hidden></div><div id="rooms" hidden></div><div id="rail"></div><div id="platform" hidden></div><button id="menu" title="Settings" aria-label="Settings" aria-expanded="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button><div id="arrows"></div><button id="storyback" title="Back to rooms" aria-label="Back to rooms">&times;</button><div id="dialog" hidden><div class="who"></div><div class="text"></div></div></div>
+<div id="stage"><div id="player"></div><canvas id="zones"></canvas><img id="storybgB" alt=""><img id="storybg" alt=""><div id="storyfade"></div><div id="storyblinds"></div><div id="dbg" hidden></div><div id="rooms" hidden></div><div id="rail"></div><div id="roomsbtn"></div><div id="platform" hidden></div><button id="menu" title="Settings" aria-label="Settings" aria-expanded="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button><div id="arrows"></div><button id="storyback" title="Back to rooms" aria-label="Back to rooms">&times;</button><div id="dialog" hidden><div class="who"></div><div class="text"></div></div></div>
 <div id="lowtex" hidden>Using lower-resolution textures because of this device's graphics limits. You can change this in the menu.</div>
 <script>
 const $ = id => document.getElementById(id);
@@ -991,9 +994,10 @@ const isNutaku = s => /_nutaku$/.test(s);
 // scene's faces), and the photos cycle the CG scenes. A hanger goes back from a scene.
 // The platform switch shows only for characters with Nutaku prefabs (10153, 10184).
 function renderRail() {
-  const rail = $('rail'), plat = $('platform');
+  const rail = $('rail'), plat = $('platform'), roomsbtn = $('roomsbtn');
   rail.innerHTML = '';
   plat.innerHTML = '';
+  roomsbtn.innerHTML = '';
   if (!cur.id || !index[cur.id]) return;
   const stages = index[cur.id].stages, nutaku = isNutaku(cur.stage);
   const bases = [...new Set(stages.map(baseOf))].filter(b => /^\d+$/.test(b)).sort((a, b) => a - b);
@@ -1021,13 +1025,12 @@ function renderRail() {
     };
     rail.appendChild(btn);
   }
-  if (storyCids.includes(cur.id)) {   // the photo-cards button opens the discipline-room picker
+  if (storyCids.includes(cur.id)) {   // the discipline-rooms button, top-right of the character screen (not dimmed)
     const btn = document.createElement('button');
     btn.title = 'Discipline rooms';
-    btn.className = 'dim';
     btn.appendChild(icon(UI.scene, 'Rooms'));
     btn.onclick = () => openRooms();
-    rail.appendChild(btn);
+    roomsbtn.appendChild(btn);
   }
   plat.hidden = !stages.some(isNutaku);
   if (!plat.hidden) {
@@ -1886,6 +1889,7 @@ function exitStory() {
   stopTremble();                                     // stop any type-4 tremble
   blindToken++; clearBlinds();                       // stop any in-flight blinds transition
   if (player) player.extras.length = 0;             // drop any VN extra actors
+  cur.face = {};   // the VN intro's op3 set faces on the shared face groups; clear them so the outfit viewer re-derives its default expression
   $('player').style.transition = 'none'; $('player').style.filter = 'none'; $('player').style.opacity = '1';
   dimTint(player && player.skeleton, true);   // relight the main model for the normal outfit viewer
   document.body.classList.remove('story-playing');
