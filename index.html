@@ -269,7 +269,7 @@ function load() {
     contextRestored: p => { if (p === player) preloadStages(p); },
   });
   player.userView = view;
-  player.afterFrame = (gl, proj, delta, cam) => { try { if (window.TKFX) TKFX.render(gl, proj, delta, cam); } catch (e) {} };   // particle effects (op51-55) over the scene; cam = {zoom,x,y} so space-1 effects follow the view
+  player.afterFrame = (gl, proj, delta) => { try { if (window.TKFX) TKFX.render(gl, proj, delta, player.fitBox); } catch (e) {} };   // particle effects (op51-55) drawn in the scene's world->clip space; fitBox lets op51 z perspective-magnify
   player.afterPose = () => {   // each frame: keep the story's layers (apply() resets slots to setup) and fire its sound events
     if (!story) return;
     applyLayers();
@@ -1200,20 +1200,20 @@ const STORY_OPS = {
   18: ([slot, play, then]) => actorAction(slot, play, then),       // VN sprite: play action anim (1 = hit, N>=11 = Act_N) then settle into `then`
   13: ([slot, type, c, ms]) =>                                     // shake: 1 = actor vertical, 2 = actor horizontal, 3 = whole stage, 4 = continuous tremble (c>0 start, c=0 stop)
         type === 1 ? actorShake(slot, 'y', ms) : type === 2 ? actorShake(slot, 'x', ms) : type === 3 ? screenShake(9, ms) : type === 4 ? actorTremble(slot, c > 0) : void 0,
-  51: ([slot, space, x, y]) => { const s = fxSlot(slot); s.space = space; s.ox = x; s.oy = y; fxApply(s); },   // effect position (space + x,y)
+  51: ([slot, space, x, y, z]) => { const s = fxSlot(slot); s.space = space; s.ox = x; s.oy = y; s.oz = z || 0; fxApply(s); },   // effect position (space + x,y,z); z!=0 sits in front of the scene plane
   52: ([slot, sx, sy]) => { const s = fxSlot(slot); s.sx = sx; s.sy = (sy == null ? sx : sy); fxApply(s); },   // effect scale %
   53: ([slot, x, y, z]) => { const s = fxSlot(slot); s.rot = z || 0; fxApply(s); },                            // effect rotation (z, hundredths of a degree)
-  54: ([slot, on]) => fxOnOff(slot, on),                                                                       // effect on (1) / off (0) - loops while on
-  55: ([slot, count, q, ms]) => fxFireN(slot, count, ms),                                                      // play the effect `count` times, `ms` apart (one-shot)
+  54: ([slot, on]) => on ? fxStart(slot) : fxStop(slot),                                                       // play (1) / stop (0) one slot; it repeats only if its own prefab loops (Dumper)
+  55: ([first, last, mode, ms]) => fxRange(first, last, mode, ms),                                             // play slots first..last in turn, one every ms, repeating; mode 0 (or ms 0) = stop (Dumper)
 };
 
 // --- Particle effects (op51-55). Each room lists "effects":[ids]; a step's slot N triggers effects[N], positioned
 // in the CG scene's world (so it pans/zooms with the camera). Skipped during a debug seek (effects are transient).
 function fxSlot(slot) {
-  if (!story.fx[slot]) story.fx[slot] = { eid: (story.effects || [])[slot], tmpl: null, tmplFid: null, pending: false, insts: [], space: 1, ox: 0, oy: 0, sx: 100, sy: 100, rot: 0 };
+  if (!story.fx[slot]) story.fx[slot] = { eid: (story.effects || [])[slot], tmpl: null, tmplFid: null, pending: false, insts: [], space: 1, ox: 0, oy: 0, oz: 0, sx: 100, sy: 100, rot: 0 };
   return story.fx[slot];
 }
-function fxTr(s) { return { space: s.space, ox: s.ox, oy: s.oy, sx: s.sx, sy: s.sy, rot: s.rot, h: (cur.cg && cur.cg.h) || 1000 }; }
+function fxTr(s) { return { space: s.space, ox: s.ox, oy: s.oy, oz: s.oz, sx: s.sx, sy: s.sy, rot: s.rot, h: (cur.cg && cur.cg.h) || 1000 }; }
 function fxApply(s) { const tr = fxTr(s); for (const i of s.insts) i.setT(tr); }
 // The word effects (61001-10) ship per language; load the file for the current TEXT language, else the plain
 // file (its word is Chinese). Game codes: en, kr, jp, ct (no Simplified) - our tc/sc both map to ct.
@@ -1233,25 +1233,50 @@ function fxTemplate(s) {   // load + prepare the slot's effect once (reloads if 
     TKFX.prepare(player.gl, t); s.tmpl = t; s.tmplFid = fid; return t;
   });
 }
-function fxFire(slot, loop) {   // spawn one instance of the slot's effect with its current transform
+// op54: start a slot's effect as a persistent instance (tracked so op54-off and op51/52/53 reposition can reach it).
+// It repeats on its own only if its prefab loops (e.g. 61010); a non-looping prefab plays once and auto-clears.
+function fxStart(slot) {
+  if (seeking || !story) return;
+  const s = fxSlot(slot);
+  if (s.insts.length) return;   // already running (ignore a redundant on)
+  fxTemplate(s).then(t => {
+    if (!t || !story || !story.fx[slot]) return;
+    s.insts.push(TKFX.spawn(t).setT(Object.assign(fxTr(s), { loop: false, once: false })));
+  });
+}
+function fxStop(slot) {
+  const s = story && story.fx[slot]; if (!s) return;
+  s.insts.forEach(i => i.stop()); s.insts.length = 0;
+}
+// op55 turn: play ONE cycle of a slot's effect (a single burst, new random spot/size/tilt), even for a looping prefab.
+function fxPlayOnce(slot) {
   if (seeking || !story) return;
   const s = fxSlot(slot);
   fxTemplate(s).then(t => {
     if (!t || !story || !story.fx[slot]) return;
-    const inst = TKFX.spawn(t).setT(Object.assign(fxTr(s), { loop: !!loop }));
-    s.insts.push(inst);
-    if (!loop) setTimeout(() => { const k = s.insts.indexOf(inst); if (k >= 0) s.insts.splice(k, 1); }, 4000);   // drop the ref after it has played
+    TKFX.spawn(t).setT(Object.assign(fxTr(s), { loop: false, once: true }));   // once -> auto-dies after its burst
   });
 }
-function fxOnOff(slot, on) {
-  const s = fxSlot(slot);
-  if (on) { if (!s.insts.length) fxFire(slot, true); }   // start looping (ignore a redundant on)
-  else { s.insts.forEach(i => i.stop()); s.insts.length = 0; }
+// op55 [first, last, mode, ms]: cycle through slots first..last, one play every ms, repeating until stopped
+// (mode 0, or ms 0). Keyed by the first slot: a new call with the same first replaces the running loop. mode 1/2
+// both run in order for now (mode 1's exact order is unconfirmed). Stops on scene change / room exit.
+function fxRange(first, last, mode, ms) {
+  if (seeking || !story) return;
+  const prev = story.fxLoops[first];
+  if (prev) { clearInterval(prev.timer); delete story.fxLoops[first]; }
+  if (mode === 0 || !ms) return;   // stop
+  const slots = []; for (let sl = first; sl <= last; sl++) slots.push(sl);
+  if (!slots.length) return;
+  const period = Math.max(16, ms);
+  let idx = 0;
+  const timer = setInterval(() => { if (!story) { clearInterval(timer); return; } fxPlayOnce(slots[idx++ % slots.length]); }, period);
+  story.fxLoops[first] = { timer, slots, period };
+  fxPlayOnce(slots[idx++ % slots.length]);   // first slot now, the rest follow every `ms`
 }
-function fxFireN(slot, count, ms) {
-  if (seeking) return;
-  const n = Math.min(12, Math.max(1, count || 1));
-  for (let k = 0; k < n; k++) setTimeout(() => fxFire(slot, false), k * (ms || 0));
+function fxStopAllLoops() {
+  if (!story || !story.fxLoops) return;
+  for (const k in story.fxLoops) clearInterval(story.fxLoops[k].timer);
+  story.fxLoops = {};
 }
 
 // --- VN character sprites (opcodes 2/3/17). Slot 10 is the room's own character (cast[0]) and IS the main
@@ -1932,6 +1957,7 @@ function sceneFade(hex, to, ms) {   // rAF-tween the #storyfade cover opacity (c
 // before the next line / wait / gate - so the scene appears already at the close-up framing the following op22/op26 set.
 async function sceneStep([scene, transition, color, camX, camY, camZ, roll, visible]) {
   stopTremble();   // a type-4 tremble clears on the transition to the next scene (confirmed in-game)
+  fxStopAllLoops();   // op55 range loops stop on a scene change (Dumper's assumption for the 6 that have no explicit stop)
   const show = scene !== 0 && visible !== 0;
   const selfFade = transition !== 0;
   const col = (color >>> 0) & 0xffffff, hex = col >= 0x202020 ? col.toString(16).padStart(6, '0') : '000000';   // tiny values are typos -> black
@@ -1957,6 +1983,7 @@ function exitStory() {
   if (!story) return;
   camToken++; fadeToken++; rollToken++;
   stopStorySound();
+  fxStopAllLoops();   // stop any op55 range loops before dropping the story
   story = null;
   if (player) { player.roll = 0; player.config.backgroundColor = $('bgc').value + 'ff'; }   // opaque again for the outfit
   shakeToken++; $('stage').style.transform = '';   // stop any screen shake
@@ -1990,9 +2017,10 @@ async function startStory(roomIndex, noAuto) {
   const steps = data.scripts[room.script];
   const firstShow = steps.findIndex(s => s[0] === 16 && s[1] && s[2]);   // first op16 that reveals a scene
   const hasActor = steps.slice(0, firstShow < 0 ? steps.length : firstShow).some(s => s[0] === 2 || s[0] === 3 || s[0] === 17);
+  fxStopAllLoops();   // stop any op55 range loops from a previous room / debug rebuild
   if (window.TKFX) TKFX.clear();   // drop any lingering particle effects
   story = { data, scene, room: roomIndex, steps, text: data.lines, cur: null, at: 0, layers: {}, waiting: false, busy: false, token,
-            cast: room.cast || [], castName: room.castName || [], actors: {}, effects: room.effects || [], fx: {}, ended: false };   // fx: slot -> effect state (op51-55)
+            cast: room.cast || [], castName: room.castName || [], actors: {}, effects: room.effects || [], fx: {}, fxLoops: {}, ended: false };   // fx: slot -> effect state; fxLoops: first slot -> op55 range loop (op51-55)
   renderRail();
   $('storyfade').style.opacity = '0';
   document.body.classList.add('story-playing');   // hide the player UI, show the back button, drop the dialog

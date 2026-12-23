@@ -31,6 +31,18 @@ function curve(c, t, rnd) {
   if (c.min != null) return c.min + (c.max - c.min) * (rnd == null ? Math.random() : rnd);
   return 0;
 }
+// A random spawn offset within the emitter's shape. Circle/disc (type 10/11) and sphere-ish shapes are all
+// treated as a 2D disc of `radius` (radiusThickness carves out an inner ring; arc limits the sweep). No shape -> origin.
+function shapePoint(sh) {
+  if (!sh || !sh.enabled) return [0, 0];
+  const rv = sh.radius, R = (rv && rv.value != null ? rv.value : rv) || 0;
+  if (!R) return [0, 0];
+  const rt = sh.radiusThickness != null ? sh.radiusThickness : 1, inner = Math.max(0, 1 - rt);
+  const r = R * Math.sqrt(inner * inner + (1 - inner * inner) * Math.random());   // uniform over the disc area
+  const av = sh.arc, arc = (av && av.value != null ? av.value : (typeof av === 'number' ? av : 360)) || 360;
+  const ang = Math.random() * arc * Math.PI / 180;
+  return [r * Math.cos(ang), r * Math.sin(ang)];
+}
 function lerpKeys(keys, t, n) {   // keys: [[time, c0..cn-1]], returns the n interpolated channels
   const out = new Array(n);
   if (!keys || !keys.length) { for (let i = 0; i < n; i++) out[i] = 1; return out; }
@@ -158,24 +170,36 @@ function prepare(gl, t) {
 // needs a screen-space proj; approximated for now). h is the scene height. (All from Dumper's data analysis.)
 class Instance {
   constructor(t) { this.t = t; this.on = true; this.age = 0;
-    this.space = 1; this.ox = 0; this.oy = 0; this.sx = 100; this.sy = 100; this.rot = 0; this.h = 1000; this.loop = false;
-    this.emitters = t.emitters.map(e => ({ e, t: 0, acc: 0, bursts: new Array((e.ps.EmissionModule.m_Bursts || []).length).fill(0), parts: [] })); }
-  setT(o) { for (const k of ['space', 'ox', 'oy', 'sx', 'sy', 'rot', 'h', 'loop']) if (o[k] != null) this[k] = o[k]; return this; }
+    this.space = 1; this.ox = 0; this.oy = 0; this.oz = 0; this.sx = 100; this.sy = 100; this.rot = 0; this.h = 1000; this.loop = false; this.once = false;
+    this.emitters = t.emitters.map(e => ({ e, t: 0, acc: 0, cyc: 0, bursts: new Array((e.ps.EmissionModule.m_Bursts || []).length).fill(0), parts: [] })); }
+  setT(o) { for (const k of ['space', 'ox', 'oy', 'oz', 'sx', 'sy', 'rot', 'h', 'loop', 'once']) if (o[k] != null) this[k] = o[k]; return this; }
   stop() { this.on = false; }   // stop emitting; existing particles live out their lifetime
-  dead() { return !this.on && this.emitters.every(em => em.parts.length === 0); }
+  loopingEm(em) { return !this.once && (em.e.looping || this.loop); }   // once = one play only, even if the prefab loops (op55 turns)
+  // Dead = nothing left on screen and nothing more to emit (a one-shot/non-looping instance auto-dies after its burst; a looping one only once stopped).
+  dead() {
+    for (const em of this.emitters) {
+      if (em.parts.length) return false;
+      if (this.on && (this.loopingEm(em) || em.t < em.e.length)) return false;
+    }
+    return true;
+  }
   update(dt) {
     if (dt > 0.1) dt = 0.1;
     this.age += dt;
     for (const em of this.emitters) {
       const ps = em.e.ps, emit = ps.EmissionModule, life = em.e.length;
+      const looping = this.loopingEm(em);
       em.t += dt;
-      if (this.on && (em.t <= life || em.e.looping || this.loop)) {
-        const rate = curve(emit.rateOverTime, (em.t % life) / life);
+      if (this.on && (em.t <= life || looping)) {
+        // looping emitter: re-arm its one-shot bursts at the start of each new cycle (else a burst-only word plays once)
+        if (looping) { const cyc = Math.floor(em.t / life); if (cyc !== em.cyc) { em.cyc = cyc; for (let b = 0; b < em.bursts.length; b++) em.bursts[b] = 0; } }
+        const phase = looping ? em.t % life : em.t;
+        const rate = curve(emit.rateOverTime, (phase % life) / life);
         em.acc += rate * dt;
         while (em.acc >= 1) { em.acc -= 1; this.spawn(em); }
         const bursts = emit.m_Bursts || [];
         for (let b = 0; b < bursts.length; b++) {
-          if (em.bursts[b] === 0 && em.t >= bursts[b].time) { em.bursts[b] = 1;
+          if (em.bursts[b] === 0 && phase >= bursts[b].time) { em.bursts[b] = 1;
             const count = curve(bursts[b].countCurve, 0); for (let k = 0; k < count; k++) this.spawn(em); }
         }
       }
@@ -195,10 +219,13 @@ class Instance {
     if (em.parts.length >= (init.maxNumParticles || 1000)) return;
     const rx = Math.random(), ry = Math.random(), rc = Math.random();
     const dir = Math.random() * Math.PI * 2, spd = curve(init.startSpeed, 0);
+    const [sx0, sy0] = shapePoint(ps.ShapeModule);   // random spawn offset within the emitter shape (disc) - words scatter in a radius-15 circle
     em.parts.push({
-      px: 0, py: 0, vx: Math.cos(dir) * spd, vy: Math.sin(dir) * spd, bvx: 0, bvy: 0,
+      px: sx0, py: sy0, vx: Math.cos(dir) * spd, vy: Math.sin(dir) * spd, bvx: 0, bvy: 0,
       age: 0, life: Math.max(0.01, curve(init.startLifetime, 0)),
-      size: curve(init.startSize, 0), sizeY: init.startSizeY != null ? curve(init.startSizeY, 0) : null,
+      size: curve(init.startSize, 0),
+      sizeY: (init.size3D && init.startSizeY != null) ? curve(init.startSizeY, 0) : null,   // startSizeY only applies in 3D-size mode; else the size is uniform (else the word stretches)
+      rot: curve(init.startRotation, 0) || 0,   // random start rotation (radians); tilts the billboard, combined with op53 in draw
       col: init.startColor || [1, 1, 1, 1], rx, ry, rc,
     });
   }
@@ -207,25 +234,34 @@ class Instance {
     const h = this.h;
     let ax, ay, ux, uy;
     if (this.space === 0) { ax = this.ox / 100; ay = this.oy / 100; ux = this.sx / 100; uy = this.sy / 100; }
-    else {   // space 1: anchor is RELATIVE TO THE CAMERA CENTRE (Dumper: "follows camera"), so the effect stays on screen as the view pans
-      const cx = curCam ? curCam.x : 0, cy = curCam ? curCam.y : 0;
-      ax = cx + this.ox * h / 51960; ay = cy + this.oy * h / 51960; ux = (h / 519.6) * (this.sx / 100); uy = (h / 519.6) * (this.sy / 100);
+    // space 1: a FIXED point in the scene world (Dumper: it pans/zooms/rolls WITH the scene picture, which the world->clip proj already does - it is NOT attached to the camera).
+    else {
+      ax = this.ox * h / 51960; ay = this.oy * h / 51960; ux = (h / 519.6) * (this.sx / 100); uy = (h / 519.6) * (this.sy / 100);
+      // op51 z != 0 (only 10029): the word sits in FRONT of the scene plane, so perspective-magnify it about the frame centre (Dumper).
+      // camZ recovered from the current frame height (inverse of targetBox); D = camZ/100 + 100; m = D / (D + z/100).
+      if (this.oz && curFit) {
+        const camZ = (curFit.height / h - 0.23) * 45000, D = camZ / 100 + 100, denom = D + this.oz / 100;
+        if (denom <= 0) return;   // in front of / behind the camera: don't draw
+        const m = D / denom, cx = curFit.x + curFit.width / 2, cy = curFit.y + curFit.height / 2;
+        ax = cx + (ax - cx) * m; ay = cy + (ay - cy) * m; ux *= m; uy *= m;
+      }
     }
-    const th = -this.rot / 100 * Math.PI / 180, cos = Math.cos(th), sin = Math.sin(th);   // op53 z, hundredths of a degree
+    const baseTh = -this.rot / 100 * Math.PI / 180, bcos = Math.cos(baseTh), bsin = Math.sin(baseTh);   // op53 effect rotation (hundredths of a degree)
     for (const em of this.emitters) {
       const ps = em.e.ps, size = ps.SizeModule, color = ps.ColorModule, mat = em.e.mat;
       for (const p of em.parts) {
         const lt = p.age / p.life;
         let w = p.size, hgt = p.sizeY == null ? p.size : p.sizeY;
         if (size && size.enabled) { const sc = curve(size.curve, lt, p.rc); w *= sc; hgt *= (size.separateAxes && size.y ? curve(size.y, lt, p.rc) : sc); }
-        // particle centre: scale (incl node offset) -> rotate -> translate
+        // particle centre: offset (disc + node) rotated by the EFFECT rotation, then translated to the anchor
         const lx = (em.e.off.x + p.px) * ux, ly = (em.e.off.y + p.py) * uy;
-        const cx = ax + cos * lx - sin * ly, cy = ay + sin * lx + cos * ly;
+        const cx = ax + bcos * lx - bsin * ly, cy = ay + bsin * lx + bcos * ly;
         const hw = w * ux * 0.5, hh = hgt * uy * 0.5;
         let r = p.col[0], g = p.col[1], b = p.col[2], a = p.col[3];
         if (color && color.enabled) { const cg = gradient(color.gradient, lt, p.rc); r *= cg[0]; g *= cg[1]; b *= cg[2]; a *= cg[3]; }
         if (a <= 0) continue;
-        // rotated corners (counter-clockwise from bottom-left)
+        // the billboard itself is tilted by the effect rotation PLUS this particle's random start rotation
+        const th = baseTh + (p.rot || 0), cos = Math.cos(th), sin = Math.sin(th);
         const dxX = cos * hw, dxY = sin * hw, dyX = -sin * hh, dyY = cos * hh;
         batchQuad(gl, mat,
           cx - dxX - dyX, cy - dxY - dyY, cx + dxX - dyX, cy + dxY - dyY,
@@ -265,14 +301,14 @@ function flush(gl) {
 // ---- public API ----
 const live = [];   // active instances
 let lastTick = 0;
-let curCam = null;   // the scene camera {zoom,x,y} for the current frame (space-1 effects follow it)
+let curFit = null;   // the scene's camera box {x,y,width,height} this frame, for the op51 z perspective magnification
 FX.spawn = function (t) {   // t is a prepared template; set position/scale/rotation via inst.setT({space,ox,oy,sx,sy,rot,h,loop})
   const inst = new Instance(t); live.push(inst); return inst;
 };
 FX.load = function (id, base) { return Promise.resolve(templateFor(id, base)); };
 // Called from the player's draw loop (afterFrame). dt from the player; proj is world->clip.
-FX.render = function (gl, proj, dt, cam) {
-  curCam = cam || null;
+FX.render = function (gl, proj, dt, fitBox) {
+  curFit = fitBox || null;
   if (!live.length) { return; }
   initGL(gl);
   for (let i = live.length - 1; i >= 0; i--) { live[i].update(dt || 0); if (live[i].dead()) live.splice(i, 1); }
