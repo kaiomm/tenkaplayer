@@ -98,7 +98,7 @@ function loadTex(gl, name, base) {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     e.loaded = true;
   };
-  img.src = base + 'tex/' + name + '.webp';
+  img.src = base + 'tex/' + encodeURIComponent(name) + '.webp';   // some names have a space (e.g. "Blade_Line Glow_rgb") - encode for the R2 key
   return e;
 }
 
@@ -207,7 +207,10 @@ class Instance {
     const h = this.h;
     let ax, ay, ux, uy;
     if (this.space === 0) { ax = this.ox / 100; ay = this.oy / 100; ux = this.sx / 100; uy = this.sy / 100; }
-    else { ax = this.ox * h / 51960; ay = this.oy * h / 51960; ux = (h / 519.6) * (this.sx / 100); uy = (h / 519.6) * (this.sy / 100); }
+    else {   // space 1: anchor is RELATIVE TO THE CAMERA CENTRE (Dumper: "follows camera"), so the effect stays on screen as the view pans
+      const cx = curCam ? curCam.x : 0, cy = curCam ? curCam.y : 0;
+      ax = cx + this.ox * h / 51960; ay = cy + this.oy * h / 51960; ux = (h / 519.6) * (this.sx / 100); uy = (h / 519.6) * (this.sy / 100);
+    }
     const th = -this.rot / 100 * Math.PI / 180, cos = Math.cos(th), sin = Math.sin(th);   // op53 z, hundredths of a degree
     for (const em of this.emitters) {
       const ps = em.e.ps, size = ps.SizeModule, color = ps.ColorModule, mat = em.e.mat;
@@ -262,12 +265,14 @@ function flush(gl) {
 // ---- public API ----
 const live = [];   // active instances
 let lastTick = 0;
+let curCam = null;   // the scene camera {zoom,x,y} for the current frame (space-1 effects follow it)
 FX.spawn = function (t) {   // t is a prepared template; set position/scale/rotation via inst.setT({space,ox,oy,sx,sy,rot,h,loop})
   const inst = new Instance(t); live.push(inst); return inst;
 };
 FX.load = function (id, base) { return Promise.resolve(templateFor(id, base)); };
 // Called from the player's draw loop (afterFrame). dt from the player; proj is world->clip.
-FX.render = function (gl, proj, dt) {
+FX.render = function (gl, proj, dt, cam) {
+  curCam = cam || null;
   if (!live.length) { return; }
   initGL(gl);
   for (let i = live.length - 1; i >= 0; i--) { live[i].update(dt || 0); if (live[i].dead()) live.splice(i, 1); }

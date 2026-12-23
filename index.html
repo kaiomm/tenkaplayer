@@ -269,7 +269,7 @@ function load() {
     contextRestored: p => { if (p === player) preloadStages(p); },
   });
   player.userView = view;
-  player.afterFrame = (gl, proj, delta) => { try { if (window.TKFX) TKFX.render(gl, proj, delta); } catch (e) {} };   // particle effects (op51-55) over the scene
+  player.afterFrame = (gl, proj, delta, cam) => { try { if (window.TKFX) TKFX.render(gl, proj, delta, cam); } catch (e) {} };   // particle effects (op51-55) over the scene; cam = {zoom,x,y} so space-1 effects follow the view
   player.afterPose = () => {   // each frame: keep the story's layers (apply() resets slots to setup) and fire its sound events
     if (!story) return;
     applyLayers();
@@ -286,6 +286,7 @@ function showStage() {
   Promise.all([p.show(m), zonesFor(m)]).then(([shown, z]) => {
     if (!shown || p !== player || s !== cur.stage || cur.cg) return;   // a newer prefab or character replaced this one
     stopReaction();
+    cur.storyModel = false;   // the outfit viewer is back on screen
     zones = z;
     onShown(p);
     if (preloadOn()) preloadStages(p); else p.dropOthers();
@@ -341,6 +342,7 @@ function showScene(s) {
   p.extras.length = 0;   // the CG scene replaces the VN sprites
   keepSkin();
   cur.cg = s;
+  cur.storyModel = true;   // a story model is on screen (scene or VN actor): closeRooms must rebuild the outfit on return
   stopReaction();
   $('msg').textContent = '';
   renderStages();
@@ -985,7 +987,7 @@ function resumeTracks(times) {
 function showPrefab(s) {
   keepSkin();
   exitStory();
-  if (cur.cg) { cur.cg = null; player.sceneGone = true; }
+  if (cur.cg || cur.storyModel) { cur.cg = null; cur.storyModel = false; player.sceneGone = true; }   // coming back from a scene OR a VN actor: reframe to the outfit and refit zones
   cur.stage = s;
   renderStages();
   showStage();
@@ -1068,6 +1070,7 @@ function renderStages() {
 fetch(ASSETS + 'models/interactive.json').then(r => r.ok ? r.json() : null).then(d => { if (d) { touch = d; $('voiceLangRow').hidden = !d.zh; if (cur.id) { renderLines(); preloadVoices(); } } }).catch(() => {});
 fetch(CGS + 'scenes/index.json').then(r => r.ok ? r.json() : {}).then(d => { cgs = d; if (cur.id && player) renderRail(); }).catch(() => {});
 fetch(CGS + 'stories/index.json').then(r => r.ok ? r.json() : []).then(d => { storyCids = d; if (cur.id && player) renderRail(); }).catch(() => {});
+fetch(CGS + 'effects/index.json').then(r => r.ok ? r.json() : null).then(d => { if (d && d.languages) fxLangs = d.languages; }).catch(() => {});   // which effect ids have localized word variants (61001-10: ct/en/jp/kr)
 fetch(ASSETS + 'models/index.json').then(r => r.json()).then(data => {
   // Older index format: {id: [stages]}
   for (const [id, v] of Object.entries(data)) index[id] = Array.isArray(v) ? { stages: v } : v;
@@ -1160,6 +1163,7 @@ fetch(ASSETS + 'models/index.json').then(r => r.json()).then(data => {
 // story: { data, scene, room, steps, text, cur, at, layers, waiting, busy, token }
 let story = null;
 let storyCids = [];                     // characters with a stories/<cid>.json (cg/stories/index.json)
+let fxLangs = {};                       // effect id -> language codes it has (cg/effects/index.json "languages")
 const storyCache = {};                  // cid -> Promise of its story data
 const two = n => String(n).padStart(2, '0');
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -1206,17 +1210,27 @@ const STORY_OPS = {
 // --- Particle effects (op51-55). Each room lists "effects":[ids]; a step's slot N triggers effects[N], positioned
 // in the CG scene's world (so it pans/zooms with the camera). Skipped during a debug seek (effects are transient).
 function fxSlot(slot) {
-  if (!story.fx[slot]) story.fx[slot] = { eid: (story.effects || [])[slot], tmpl: null, pending: false, insts: [], space: 1, ox: 0, oy: 0, sx: 100, sy: 100, rot: 0 };
+  if (!story.fx[slot]) story.fx[slot] = { eid: (story.effects || [])[slot], tmpl: null, tmplFid: null, pending: false, insts: [], space: 1, ox: 0, oy: 0, sx: 100, sy: 100, rot: 0 };
   return story.fx[slot];
 }
 function fxTr(s) { return { space: s.space, ox: s.ox, oy: s.oy, sx: s.sx, sy: s.sy, rot: s.rot, h: (cur.cg && cur.cg.h) || 1000 }; }
 function fxApply(s) { const tr = fxTr(s); for (const i of s.insts) i.setT(tr); }
-function fxTemplate(s) {   // load + prepare the slot's effect once
-  if (s.tmpl) return Promise.resolve(s.tmpl);
+// The word effects (61001-10) ship per language; load the file for the current TEXT language, else the plain
+// file (its word is Chinese). Game codes: en, kr, jp, ct (no Simplified) - our tc/sc both map to ct.
+const EFFECT_LANG = { en: 'en', ko: 'kr', jp: 'jp', sc: 'ct', tc: 'ct' };
+function fxFileId(eid) {
+  const codes = fxLangs[eid];                                // e.g. ["ct","en","jp","kr"]; absent -> no localized words
+  if (!codes || !codes.length) return String(eid);
+  const code = EFFECT_LANG[lang] || 'ct';
+  return codes.includes(code) ? eid + '_' + code : String(eid);
+}
+function fxTemplate(s) {   // load + prepare the slot's effect once (reloads if the text language changed)
+  const fid = fxFileId(s.eid);
+  if (s.tmpl && s.tmplFid === fid) return Promise.resolve(s.tmpl);
   if (!s.eid || !window.TKFX || !player || !player.gl) return Promise.resolve(null);
-  return TKFX.load(s.eid, CGS + 'effects/').then(t => {
+  return TKFX.load(fid, CGS + 'effects/').then(t => {
     if (!t || !t.data) return null;
-    TKFX.prepare(player.gl, t); s.tmpl = t; return t;
+    TKFX.prepare(player.gl, t); s.tmpl = t; s.tmplFid = fid; return t;
   });
 }
 function fxFire(slot, loop) {   // spawn one instance of the slot's effect with its current transform
@@ -1246,6 +1260,7 @@ function fxFireN(slot, count, ms) {
 async function showActor() {
   const p = player, cid0 = (story.cast && story.cast[0]) || cur.id, m = modelFor(cid0, '0');
   cur.cg = null;
+  cur.storyModel = true;   // the character's own model is now a VN actor (not the outfit viewer); rebuild on return
   if (!m) return;
   const shown = await p.show(m);
   if (!shown || p !== player || !story) return;
@@ -2024,7 +2039,7 @@ async function openRooms() {
 // Leave the picker: back to the outfit (restoring the UI if a scene was loaded).
 function closeRooms() {
   $('rooms').hidden = true;
-  if (cur.cg) showPrefab(cur.stage);
+  if (cur.cg || cur.storyModel) showPrefab(cur.stage);   // rebuild the outfit viewer after a story (scene or VN actor): resets the face and refits the touch zones
 }
 $('storyback').onclick = () => { exitStory(); openRooms(); };   // the X in a room: back to the picker
 </script>
