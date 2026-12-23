@@ -101,6 +101,7 @@ function loadTex(gl, name, base) {
   e = { tex: gl.createTexture(), loaded: false };
   texCache.set(name, e);
   const img = new Image();
+  img.crossOrigin = 'anonymous';   // the textures come from the asset server (another origin) on the live site; WebGL needs a CORS request
   img.onload = () => {
     gl.bindTexture(gl.TEXTURE_2D, e.tex);
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
