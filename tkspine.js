@@ -2905,6 +2905,8 @@ class Player {
       }
       r.flush();
     }
+    // The page may draw particle effects (op51-55) over the scene, in the same world->clip space the scene uses.
+    if (this.afterFrame) this.afterFrame(gl, proj, delta, this.lastCamera);
   }
 }
 TK.Player = Player;

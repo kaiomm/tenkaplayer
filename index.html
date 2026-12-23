@@ -4,7 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>TenkaPlayer</title>
-<script src="tkspine.js?v=16"></script>
+<script src="tkspine.js?v=17"></script>
+<script src="tkfx.js?v=1"></script>
 <style>
   :root { --bg: #1b1d22; --panel: #24272e; --text: #e6e6e6; --muted: #9aa0aa; --accent: #e8a33d; }
   * { box-sizing: border-box; }
@@ -268,6 +269,7 @@ function load() {
     contextRestored: p => { if (p === player) preloadStages(p); },
   });
   player.userView = view;
+  player.afterFrame = (gl, proj, delta) => { try { if (window.TKFX) TKFX.render(gl, proj, delta); } catch (e) {} };   // particle effects (op51-55) over the scene
   player.afterPose = () => {   // each frame: keep the story's layers (apply() resets slots to setup) and fire its sound events
     if (!story) return;
     applyLayers();
@@ -653,6 +655,7 @@ function renderLines() {
 
 // Zoom by f around canvas pixel (px, py): the world point under it stays put.
 function zoomAt(px, py, f) {
+  if (story) return;   // the script controls the camera during a discipline room: no user zoom
   if (!player || !player.lastCamera) return;
   const cam = player.lastCamera, cv = cssSize(player.canvas);
   const nz = Math.min(20, Math.max(0.2, view.zoom * f));
@@ -687,6 +690,7 @@ function setupStage() {
     }
     if (!moved && Math.hypot(now[0] - start[0], now[1] - start[1]) < 5) return;
     moved = true;
+    if (story) return;   // the script controls the camera during a discipline room: no user pan (a drag still counts as a move, so it won't advance the dialogue)
     stage.classList.add('panning');
     const z = player.lastCamera.zoom;
     view.x -= (now[0] - prev[0]) * z;
@@ -705,7 +709,7 @@ function setupStage() {
   stage.addEventListener('pointerup', end);
   stage.addEventListener('pointercancel', end);
   stage.addEventListener('wheel', e => { e.preventDefault(); zoomAt(...local(e), Math.exp(-e.deltaY * 0.0015)); }, { passive: false });
-  stage.addEventListener('dblclick', e => { if (!e.target.closest('#rail, #platform, #menu, #arrows, #rooms')) { view.zoom = 1; view.x = 0; view.y = 0; } });
+  stage.addEventListener('dblclick', e => { if (!story && !e.target.closest('#rail, #platform, #menu, #arrows, #rooms')) { view.zoom = 1; view.x = 0; view.y = 0; } });
 
   // Touch zone overlay: the chest zone in the accent colour, the others muted.
   const cv = $('zones'), ctx = cv.getContext('2d');
@@ -1165,7 +1169,8 @@ let seeking = false, dbgBusy = false;
 const OP_NAMES = {
   1: 'line', 2: 'actor show/hide/exit', 3: 'actor face', 9: 'background', 10: 'music', 11: 'sfx', 12: 'screen fade/flash/shake',
   13: 'shake', 15: 'wait', 16: 'scene', 17: 'actor move/scale', 18: 'actor action', 22: 'camera roll', 23: 'anim loop', 24: 'face', 25: 'layer',
-  26: 'camera move/zoom', 29: 'event clips', 30: 'voice loop', 31: 'loop sfx', '-1': 'end room', '-2': 'wait for tap',
+  26: 'camera move/zoom', 29: 'event clips', 30: 'voice loop', 31: 'loop sfx',
+  51: 'fx position', 52: 'fx scale', 53: 'fx rotate', 54: 'fx on/off', 55: 'fx play', '-1': 'end room', '-2': 'wait for tap',
 };
 const storyData = cid => (storyCache[cid] ||= fetch(CGS + 'stories/' + cid + '.json').then(r => r.ok ? r.json() : null).catch(() => null));
 
@@ -1191,7 +1196,49 @@ const STORY_OPS = {
   18: ([slot, play, then]) => actorAction(slot, play, then),       // VN sprite: play action anim (1 = hit, N>=11 = Act_N) then settle into `then`
   13: ([slot, type, c, ms]) =>                                     // shake: 1 = actor vertical, 2 = actor horizontal, 3 = whole stage, 4 = continuous tremble (c>0 start, c=0 stop)
         type === 1 ? actorShake(slot, 'y', ms) : type === 2 ? actorShake(slot, 'x', ms) : type === 3 ? screenShake(9, ms) : type === 4 ? actorTremble(slot, c > 0) : void 0,
+  51: ([slot, space, x, y]) => { const s = fxSlot(slot); s.space = space; s.ox = x; s.oy = y; fxApply(s); },   // effect position (space + x,y)
+  52: ([slot, sx, sy]) => { const s = fxSlot(slot); s.sx = sx; s.sy = (sy == null ? sx : sy); fxApply(s); },   // effect scale %
+  53: ([slot, x, y, z]) => { const s = fxSlot(slot); s.rot = z || 0; fxApply(s); },                            // effect rotation (z, hundredths of a degree)
+  54: ([slot, on]) => fxOnOff(slot, on),                                                                       // effect on (1) / off (0) - loops while on
+  55: ([slot, count, q, ms]) => fxFireN(slot, count, ms),                                                      // play the effect `count` times, `ms` apart (one-shot)
 };
+
+// --- Particle effects (op51-55). Each room lists "effects":[ids]; a step's slot N triggers effects[N], positioned
+// in the CG scene's world (so it pans/zooms with the camera). Skipped during a debug seek (effects are transient).
+function fxSlot(slot) {
+  if (!story.fx[slot]) story.fx[slot] = { eid: (story.effects || [])[slot], tmpl: null, pending: false, insts: [], space: 1, ox: 0, oy: 0, sx: 100, sy: 100, rot: 0 };
+  return story.fx[slot];
+}
+function fxTr(s) { return { space: s.space, ox: s.ox, oy: s.oy, sx: s.sx, sy: s.sy, rot: s.rot, h: (cur.cg && cur.cg.h) || 1000 }; }
+function fxApply(s) { const tr = fxTr(s); for (const i of s.insts) i.setT(tr); }
+function fxTemplate(s) {   // load + prepare the slot's effect once
+  if (s.tmpl) return Promise.resolve(s.tmpl);
+  if (!s.eid || !window.TKFX || !player || !player.gl) return Promise.resolve(null);
+  return TKFX.load(s.eid, CGS + 'effects/').then(t => {
+    if (!t || !t.data) return null;
+    TKFX.prepare(player.gl, t); s.tmpl = t; return t;
+  });
+}
+function fxFire(slot, loop) {   // spawn one instance of the slot's effect with its current transform
+  if (seeking || !story) return;
+  const s = fxSlot(slot);
+  fxTemplate(s).then(t => {
+    if (!t || !story || !story.fx[slot]) return;
+    const inst = TKFX.spawn(t).setT(Object.assign(fxTr(s), { loop: !!loop }));
+    s.insts.push(inst);
+    if (!loop) setTimeout(() => { const k = s.insts.indexOf(inst); if (k >= 0) s.insts.splice(k, 1); }, 4000);   // drop the ref after it has played
+  });
+}
+function fxOnOff(slot, on) {
+  const s = fxSlot(slot);
+  if (on) { if (!s.insts.length) fxFire(slot, true); }   // start looping (ignore a redundant on)
+  else { s.insts.forEach(i => i.stop()); s.insts.length = 0; }
+}
+function fxFireN(slot, count, ms) {
+  if (seeking) return;
+  const n = Math.min(12, Math.max(1, count || 1));
+  for (let k = 0; k < n; k++) setTimeout(() => fxFire(slot, false), k * (ms || 0));
+}
 
 // --- VN character sprites (opcodes 2/3/17). Slot 10 is the room's own character (cast[0]) and IS the main
 // model, framed by the camera. Slots 11+ are extra actors (player.makeActor) posed in world space over it.
@@ -1638,8 +1685,11 @@ function playVoiceClip(n, loop) {
 function voicePlaying() { const v = storySound.voice; return !!v && !v.paused && !v.ended; }
 function resumeLoop() { if (storySound.vloop && storySound.vloop.paused && soundOn()) storySound.vloop.play().catch(() => {}); }
 function playVoice(n) {   // a line's voice, once
-  stopClip('voice');
-  if (!n) { resumeLoop(); return; }                   // a non-voiced line: let the loop keep going
+  if (!n) {                                            // a non-voiced line (incl. tapping ahead): only a voiced line cuts a voice
+    if (voicePlaying()) return;                        // let the previous line's voice finish playing
+    resumeLoop(); return;                              // nothing playing: let the character's voice loop keep going
+  }
+  stopClip('voice');                                   // a voiced line interrupts the previous one
   if (storySound.vloop) storySound.vloop.pause();      // duck the loop while the line's voice plays
   storySound.voice = playVoiceClip(n);
   if (storySound.voice) storySound.voice.addEventListener('ended', resumeLoop);
@@ -1740,8 +1790,10 @@ async function advance() {
   const s = story;
   if (!s || s.busy) return;
   s.busy = true;
+  let last = -99;
   while (s === story && s.at < s.steps.length) {
     const [op, ...args] = s.steps[s.at++];
+    last = op;
     if (s.fadeInPending && (op === 1 || op === 15 || op === -2)) {   // op16 self-fade: reveal now the framing/setup steps have run
       const hex = s.fadeInPending; s.fadeInPending = null;
       await sceneFade(hex, 0, SCENE_FADE_MS);
@@ -1764,6 +1816,8 @@ async function advance() {
     try { await STORY_OPS[op]?.(args); } catch (e) {}
     if (s !== story) break;   // room switched or exited while awaiting
   }
+  // Ran out of steps without an op-1 fade-out: hold here (last line stays up); a tap returns to the room list.
+  if (s === story && s.at >= s.steps.length && last !== -1) s.ended = true;
   s.busy = false;
 }
 
@@ -1772,6 +1826,7 @@ async function advance() {
 function storyTap() {
   if (!story) return false;
   if (story.debug) { story.debug = false; $('dbg').hidden = true; story.waiting = false; $('dialog').hidden = true; advance(); return true; }
+  if (story.ended) { endStory(); return true; }   // reached the end of the room: a tap fades out and returns to the room list
   if (!story.waiting) return false;
   story.waiting = false;
   advance();   // the dialogue box stays up showing the last line (a scene change / next line hides or updates it)
@@ -1893,6 +1948,7 @@ function exitStory() {
   stopTremble();                                     // stop any type-4 tremble
   blindToken++; clearBlinds();                       // stop any in-flight blinds transition
   if (player) player.extras.length = 0;             // drop any VN extra actors
+  if (window.TKFX) TKFX.clear();                     // drop any particle effects (op51-55)
   cur.face = {};   // the VN intro's op3 set faces on the shared face groups; clear them so the outfit viewer re-derives its default expression
   $('player').style.transition = 'none'; $('player').style.filter = 'none'; $('player').style.opacity = '1';
   dimTint(player && player.skeleton, true);   // relight the main model for the normal outfit viewer
@@ -1919,8 +1975,9 @@ async function startStory(roomIndex, noAuto) {
   const steps = data.scripts[room.script];
   const firstShow = steps.findIndex(s => s[0] === 16 && s[1] && s[2]);   // first op16 that reveals a scene
   const hasActor = steps.slice(0, firstShow < 0 ? steps.length : firstShow).some(s => s[0] === 2 || s[0] === 3 || s[0] === 17);
+  if (window.TKFX) TKFX.clear();   // drop any lingering particle effects
   story = { data, scene, room: roomIndex, steps, text: data.lines, cur: null, at: 0, layers: {}, waiting: false, busy: false, token,
-            cast: room.cast || [], castName: room.castName || [], actors: {} };   // actors: slot -> extra-actor record (slot 10 = the main model)
+            cast: room.cast || [], castName: room.castName || [], actors: {}, effects: room.effects || [], fx: {}, ended: false };   // fx: slot -> effect state (op51-55)
   renderRail();
   $('storyfade').style.opacity = '0';
   document.body.classList.add('story-playing');   // hide the player UI, show the back button, drop the dialog
