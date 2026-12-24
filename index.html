@@ -4,8 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>TenkaPlayer</title>
-<script src="tkspine.js?v=17"></script>
-<script src="tkfx.js?v=2"></script>
+<script src="tkspine.js?v=18"></script>
+<script src="tkfx.js?v=4"></script>
 <style>
   :root { --bg: #1b1d22; --panel: #24272e; --text: #e6e6e6; --muted: #9aa0aa; --accent: #e8a33d; }
   * { box-sizing: border-box; }
@@ -91,8 +91,9 @@
   #rooms .room .name { left: auto; right: 12px; text-align: right; }   /* the room's own name, bottom-right */
   /* While a discipline room plays: hide the player UI, drop the dialog, and show a back button. */
   #storyback { position: absolute; top: 12px; right: 14px; z-index: 3; display: none; width: 40px; height: 40px;
-    align-items: center; justify-content: center; border-radius: 50%; border: none; background: rgba(20, 21, 26, .7);
-    color: #fff; font-size: 24px; line-height: 1; cursor: pointer; }
+    align-items: center; justify-content: center; border: none; background: none;
+    color: #fff; font-size: 26px; line-height: 1; cursor: pointer;
+    text-shadow: 0 0 3px rgba(0, 0, 0, .9), 0 1px 2px rgba(0, 0, 0, .75); }   /* no filled circle over the scene: just the X with a soft shadow so it reads but doesn't distract */
   body.story-playing #rail, body.story-playing #roomsbtn, body.story-playing #arrows, body.story-playing #menu, body.story-playing #platform { display: none; }
   body.story-playing #storyback { display: flex; }   /* flex-centres the X glyph */
   body.story-playing #dialog { bottom: 24px; }
@@ -1113,8 +1114,9 @@ fetch(ASSETS + 'models/index.json').then(r => r.json()).then(data => {
     if (preloadOn()) preloadStages(player); else player.dropOthers();
   };
   renderVoiceLang();
-  $('voiceLang').onchange = () => { voiceLang = $('voiceLang').value; store.set('voiceLang', voiceLang); preloadVoices(); };   // from the next line on
+  $('voiceLang').onchange = () => { voiceLang = $('voiceLang').value; store.set('voiceLang', voiceLang); preloadVoices(); if (story) preloadStoryAudio(); };   // from the next line on
   $('voice').addEventListener('change', preloadVoices);
+  $('voice').addEventListener('change', () => { if (story) preloadStoryAudio(); });
   // Language: names in the list and dialog, and the lines.
   $('lang').value = lang;
   $('lang').onchange = () => {
@@ -1198,6 +1200,7 @@ const STORY_OPS = {
   3: ([slot, n]) => actorFace(slot, n),                            // VN sprite: set face Emo_<n>
   17: a => actorMove(...a),                                        // VN sprite: move / scale the actor; blocks so chained moves run in sequence
   18: ([slot, play, then]) => actorAction(slot, play, then),       // VN sprite: play action anim (1 = hit, N>=11 = Act_N) then settle into `then`
+  19: ([slot, n]) => actorSkin(slot, n),                           // VN sprite: set the actor's skin to Lv<n> (she returns from a CG in a new outfit state) (Dumper)
   13: ([slot, type, c, ms]) =>                                     // shake: 1 = actor vertical, 2 = actor horizontal, 3 = whole stage, 4 = continuous tremble (c>0 start, c=0 stop)
         type === 1 ? actorShake(slot, 'y', ms) : type === 2 ? actorShake(slot, 'x', ms) : type === 3 ? screenShake(9, ms) : type === 4 ? actorTremble(slot, c > 0) : void 0,
   51: ([slot, space, x, y, z]) => { const s = fxSlot(slot); s.space = space; s.ox = x; s.oy = y; s.oz = z || 0; fxApply(s); },   // effect position (space + x,y,z); z!=0 sits in front of the scene plane
@@ -1258,25 +1261,33 @@ function fxPlayOnce(slot) {
   });
 }
 // op55 [first, last, mode, ms]: cycle through slots first..last, one play every ms, repeating until stopped
-// (mode 0, or ms 0). Keyed by the first slot: a new call with the same first replaces the running loop. mode 1/2
-// both run in order for now (mode 1's exact order is unconfirmed). Stops on scene change / room exit.
+// (mode 0, or ms 0). There is only ONE active op55 loop at a time (Dumper, from all 644 scripts): any new op55 call
+// replaces the running one, regardless of its first slot. mode 1/2 both run in order for now (mode 1's exact order is
+// unconfirmed). Stops on scene change / room exit. (op54 slots are independent of this loop.)
 function fxRange(first, last, mode, ms) {
   if (seeking || !story) return;
-  const prev = story.fxLoops[first];
-  if (prev) { clearInterval(prev.timer); delete story.fxLoops[first]; }
-  if (mode === 0 || !ms) return;   // stop
+  fxStopAllLoops();                // one loop at a time: the new range replaces whatever was running
+  if (mode === 0 || !ms) return;   // mode 0 / ms 0 = stop
   const slots = []; for (let sl = first; sl <= last; sl++) slots.push(sl);
   if (!slots.length) return;
   const period = Math.max(16, ms);
   let idx = 0;
   const timer = setInterval(() => { if (!story) { clearInterval(timer); return; } fxPlayOnce(slots[idx++ % slots.length]); }, period);
-  story.fxLoops[first] = { timer, slots, period };
+  story.fxLoop = { timer, slots, period };
   fxPlayOnce(slots[idx++ % slots.length]);   // first slot now, the rest follow every `ms`
 }
-function fxStopAllLoops() {
-  if (!story || !story.fxLoops) return;
-  for (const k in story.fxLoops) clearInterval(story.fxLoops[k].timer);
-  story.fxLoops = {};
+function fxStopAllLoops() {   // the single op55 loop (name kept for its callers); existing particles fade out on their own
+  if (!story) return;
+  if (story.fxLoop) clearInterval(story.fxLoop.timer);
+  story.fxLoop = null;
+}
+// Stop every running effect and drop live particles. A scene change / end clears the previous scene's effects, as in
+// the game: an op54 slot whose prefab loops (e.g. 61010 "Bam") often has no explicit op54-off and ends at the scene
+// boundary - fxStopAllLoops alone (op55 only) let it keep playing into the next scene.
+function fxStopAll() {
+  fxStopAllLoops();                                 // op55 range loops
+  if (story && story.fx) for (const slot in story.fx) { const s = story.fx[slot]; if (s.insts && s.insts.length) { s.insts.forEach(i => i.stop()); s.insts.length = 0; } }   // op54 slots (incl. looping prefabs)
+  if (window.TKFX) TKFX.clear();                     // drop any particles still on screen so none linger into the next scene
 }
 
 // --- VN character sprites (opcodes 2/3/17). Slot 10 is the room's own character (cast[0]) and IS the main
@@ -1328,7 +1339,8 @@ async function ensureExtra(slot) {
     const a = await player.makeActor(m);
     if (!a || !story || cur.cg) return null;
     const data = a.skeleton.data;
-    const skin = data.skins.some(k => k.name === 'Lv1') ? 'Lv1' : (data.skins.find(k => k.name !== 'default') || { name: 'default' }).name;
+    const want = r.skin && data.skins.some(k => k.name === r.skin) ? r.skin : null;   // an op19 before the actor built
+    const skin = want || (data.skins.some(k => k.name === 'Lv1') ? 'Lv1' : (data.skins.find(k => k.name !== 'default') || { name: 'default' }).name);
     a.skeleton.setSkinByName(skin); a.skeleton.setSlotsToSetupPose();
     const anim = data.findAnimation('AVG_Idle') || data.findAnimation('Idle') || data.animations[0];
     if (anim) a.animationState.setAnimationWith(0, anim, true);
@@ -1438,6 +1450,28 @@ function applyActorFace(a, n) {
     const pick = grp.options.find(o => o.label === label);
     if (pick) a.animationState.setAnimationWith(gi + 1, faceOver(body, pick, data), true);
   });
+}
+// op19 [slot, n]: set the VN actor's skin to Lv<n> (Lv1/Lv2/Lv3). The game uses it when she returns from a CG in a
+// changed outfit state. Reset the slots and reapply the current expression (and, for an extra, its remembered face).
+function actorSkin(slot, n) {
+  if (cur.cg || !n) return;
+  const name = 'Lv' + n;
+  if (slot === 10) {
+    const sk = player && player.skeleton;
+    if (!sk || !sk.data.skins.some(k => k.name === name)) return;
+    sk.setSkinByName(name); sk.setSlotsToSetupPose();
+    groups = faceGroups(sk.data);   // the face groups depend on the skin
+    applyGroups();                  // reapply the current expression after the skin reset
+    return;
+  }
+  const r = story.actors[slot] || (story.actors[slot] = {});
+  r.skin = name;                    // ensureExtra applies this when (re)building the actor
+  const a = r.extra;
+  if (a && a.skeleton.data.skins.some(k => k.name === name)) {
+    a.skeleton.setSkinByName(name); a.skeleton.setSlotsToSetupPose();
+    a._fg = faceGroups(a.skeleton.data, a.skeleton.skin);
+    if (r.face != null) applyActorFace(a, r.face);
+  }
 }
 // op17 [slot, x, y, scale%, ms, ease, delay]: slot 10 moves the camera; an extra moves/scales in world space, tweened
 // over ms. Blocking model (Dumper, inferred): a single move does NOT hold the script, but a new move on an actor that
@@ -1659,17 +1693,27 @@ function fadeScreen(type, color, msIn, msOut) {
   const f = $('storyfade'), token = ++fadeToken;
   const c = color >>> 0;   // the game packs the colour red-first (low byte = R), so 255 is red, not blue
   f.style.background = `rgb(${c & 255}, ${(c >> 8) & 255}, ${(c >> 16) & 255})`;
-  if (seeking) { f.style.transition = 'none'; f.style.opacity = '0'; return; }   // a flash/fade leaves nothing behind
   f.style.transition = 'none';
-  f.style.opacity = msIn ? getComputedStyle(f).opacity : '1';
-  requestAnimationFrame(() => {
-    if (token !== fadeToken) return;
-    if (msIn) { f.style.transition = `opacity ${msIn}ms linear`; f.style.opacity = '1'; }
-    setTimeout(() => {   // ALWAYS fade back out - never leave the screen covered (op12 msOut=0 used to hang a blue/black screen)
-      if (token !== fadeToken) return;
-      f.style.transition = msOut > 0 ? `opacity ${msOut}ms linear` : 'none'; f.style.opacity = '0';
-    }, msIn);
-  });
+  // Each op12 is a self-contained pulse: fade the cover in over msIn, then back out over msOut, starting from the
+  // SCENE (opacity 0), not from wherever a previous flash left it. The game resets at each op12 - back-to-back
+  // flashes read as distinct pulses (a sharp return to the scene between them), not one sustained wash (measured
+  // in-game: a ~500ms rise then a one-frame drop as the next flash resets).
+  if (seeking) { f.style.opacity = '0'; return; }
+  const inMs = Math.max(0, msIn || 0), outMs = Math.max(0, msOut || 0);
+  if (!inMs && !outMs) { f.style.opacity = '0'; return; }
+  const t0 = performance.now();
+  f.style.opacity = inMs ? '0' : '1';
+  const tick = now => {
+    if (token !== fadeToken) return;   // a newer op12 took over: it has already reset the cover
+    const dt = now - t0;
+    let o;
+    if (dt < inMs) o = dt / inMs;                       // fade in
+    else if (dt < inMs + outMs) o = 1 - (dt - inMs) / outMs;   // fade out
+    else { f.style.opacity = '0'; return; }             // done: never leave the screen covered
+    f.style.opacity = String(o);
+    requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
 }
 
 // Camera roll: degrees x 100, tweened over ms (mode 0 or no ms = jump). The renderer reads player.roll.
@@ -1679,10 +1723,21 @@ function rollCamera(deg100, mode, ease, ms) {
   rollToken++;
   if (mode === 0 || !ms || seeking) { player.roll = to; return; }
   const token = rollToken, t0 = performance.now();
+  const easeInOut = t => t < .5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2;
+  if (mode === 3) {   // ping-pong roll until the next roll op cancels it (Dumper: mode 3 = endless back-and-forth, ms is one way)
+    const tick = now => {
+      if (token !== rollToken || !player) return;
+      const c = (now - t0) % (2 * ms), p = c < ms ? c / ms : (2 * ms - c) / ms;
+      player.roll = from + (to - from) * easeInOut(p);
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+    return;
+  }
   const tick = now => {
     if (token !== rollToken || !player) return;
-    const t = Math.min(1, (now - t0) / ms), e = t < .5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2;
-    player.roll = from + (to - from) * e;
+    const t = Math.min(1, (now - t0) / ms);
+    player.roll = from + (to - from) * easeInOut(t);
     if (t < 1) requestAnimationFrame(tick);
   };
   requestAnimationFrame(tick);
@@ -1697,10 +1752,14 @@ function audioUrl(name) {
   if (name.endsWith('_jp') || name.endsWith('_zh')) return CGS + 'voices/' + cur.id + '/' + name + '.ogg';
   return CGS + 'se/' + name + '.ogg';
 }
+// Prefetched story audio: once a room starts, its clips are downloaded (in play order) into blobs so a tap plays
+// its voice with no network wait. srcFor() swaps in the ready blob; until then it falls back to the network URL.
+const storyAudioBlobs = new Map();   // real url -> object URL
+function srcFor(u) { return (u && storyAudioBlobs.get(u)) || u; }
 let storySound = { loop: null, music: null, voice: null, vloop: null, se: {} };
 function playClip(name, loop) {
   if (!soundOn()) return null;
-  const a = new Audio(audioUrl(name));
+  const a = new Audio(srcFor(audioUrl(name)));
   a.loop = !!loop;
   a.play().catch(() => {});
   return a;
@@ -1714,9 +1773,9 @@ function playMusic(n) { stopClip('music'); if (n) storySound.music = playClip('b
 const OTHER_VOICE_LANG = { jp: 'zh', zh: 'jp' };
 function playVoiceClip(n, loop) {
   if (!soundOn() || !n) return null;
-  const lang = voiceLang, a = new Audio(audioUrl('se' + n + '_' + lang));
+  const lang = voiceLang, a = new Audio(srcFor(audioUrl('se' + n + '_' + lang)));
   a.loop = !!loop;
-  a.onerror = () => { if (a._fell) return; a._fell = true; a.src = audioUrl('se' + n + '_' + OTHER_VOICE_LANG[lang]); a.play().catch(() => {}); };
+  a.onerror = () => { if (a._fell) return; a._fell = true; a.src = srcFor(audioUrl('se' + n + '_' + OTHER_VOICE_LANG[lang])); a.play().catch(() => {}); };
   a.play().catch(() => {});
   return a;
 }
@@ -1747,6 +1806,46 @@ function fireEvent(name) {
   if (r) playSfx(r[0] + Math.floor(Math.random() * (r[1] - r[0] + 1)));
 }
 function stopStorySound() { stopClip('loop'); stopClip('music'); stopClip('voice'); stopClip('vloop'); storySound.se = {}; }
+
+// Download a room's audio ahead of play. storyAudioUrls() lists every clip the script will play, in order; they are
+// fetched one at a time into blobs so the earliest-needed are ready first. Reset on room change / exit.
+let storyAudioCtl = null;
+function storyAudioUrls() {
+  if (!story) return [];
+  const out = [], seen = new Set(), add = u => { if (u && !seen.has(u)) { seen.add(u); out.push(u); } };
+  const lang = voiceLang;
+  for (const [op, ...a] of story.steps) {
+    if (op === 1) { if (a[3] === 1 && a[2]) add(audioUrl('se' + a[2] + '_' + lang)); }         // a voiced line
+    else if (op === 30) { if (a[0]) add(audioUrl('se' + a[0] + '_' + lang)); }                 // op30 voice loop
+    else if (op === 10) { if (a[0]) add(audioUrl('bgm' + String(a[0]).padStart(3, '0'))); }    // op10 music
+    else if (op === 11 || op === 31) { if (a[0]) add(audioUrl('se' + a[0])); }                 // op11 sfx / op31 loop sound
+  }
+  return out;
+}
+function clearStoryAudio() {
+  if (storyAudioCtl) { storyAudioCtl.abort(); storyAudioCtl = null; }
+  for (const b of storyAudioBlobs.values()) URL.revokeObjectURL(b);
+  storyAudioBlobs.clear();
+}
+function preloadStoryAudio() {
+  clearStoryAudio();
+  if (!story || !soundOn()) return;
+  const urls = storyAudioUrls();
+  const ctl = storyAudioCtl = new AbortController();
+  (async () => {
+    for (const u of urls) {
+      if (ctl.signal.aborted) return;
+      if (storyAudioBlobs.has(u)) continue;
+      try {
+        const r = await fetch(u, { signal: ctl.signal });
+        if (!r.ok) continue;
+        const b = await r.blob();
+        if (ctl.signal.aborted) return;
+        storyAudioBlobs.set(u, URL.createObjectURL(b));
+      } catch (e) {}   // a missing clip (or the fetch aborted on leaving) just falls back to the network URL at play time
+    }
+  })();
+}
 
 function playLoop(n, speed, loop, next) {
   const data = player.skeleton.data, name = 'Act_' + two(n);
@@ -1801,10 +1900,22 @@ function moveCamera(x, y, z, mode, ease, ms) {
   camToken++;
   if (!from || mode === 0 || !ms || seeking) { player.fitBox = to; return; }
   const token = camToken, t0 = performance.now(), a = { ...from };
+  const easeInOut = t => t < .5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2;
+  const at = e => ({ x: a.x + (to.x - a.x) * e, y: a.y + (to.y - a.y) * e, width: a.width + (to.width - a.width) * e, height: a.height + (to.height - a.height) * e });
+  if (mode === 3) {   // ping-pong: ease out to the target over ms, back over ms, repeating until the next camera op cancels it (Dumper: mode 3 = endless back-and-forth, ms is one way)
+    const tick = now => {
+      if (token !== camToken || !player) return;
+      const c = (now - t0) % (2 * ms), p = c < ms ? c / ms : (2 * ms - c) / ms;
+      player.fitBox = at(easeInOut(p));
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+    return;
+  }
   const tick = now => {
     if (token !== camToken || !player) return;
-    const t = Math.min(1, (now - t0) / ms), e = t < .5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2;   // ease in-out
-    player.fitBox = { x: a.x + (to.x - a.x) * e, y: a.y + (to.y - a.y) * e, width: a.width + (to.width - a.width) * e, height: a.height + (to.height - a.height) * e };
+    const t = Math.min(1, (now - t0) / ms);
+    player.fitBox = at(easeInOut(t));
     if (t < 1) requestAnimationFrame(tick);
   };
   requestAnimationFrame(tick);
@@ -1818,10 +1929,18 @@ const storyWho = speaker => {
   if (cn && (cn[lang] || cn.en)) return cn[lang] || cn.en;
   return (story && story.data.char && story.data.char[lang]) || nameOf(cur.id) || cur.id;
 };
+// A line's text can contain <p/> page breaks: the game shows each part on its own tap, and the voice plays only for
+// the first part. setLine splits it (for the current language) into story.cur.parts; showLine renders the current one.
+function setLine(speaker, textid) {
+  const line = story.text[textid] || {};
+  const raw = line[lang] || line.en || '';
+  const parts = raw.split(/\s*<p\s*\/?>\s*/i).map(t => t.trim()).filter(t => t.length);
+  story.cur = { speaker, textid, parts: parts.length ? parts : [''], part: 0 };
+}
 function showLine() {
-  const L = story.cur, d = $('dialog'), line = story.text[L.textid] || {};
+  const L = story.cur, d = $('dialog');
   d.querySelector('.who').textContent = storyWho(L.speaker);
-  d.querySelector('.text').textContent = line[lang] || line.en || '';
+  d.querySelector('.text').textContent = (L.parts && L.parts[L.part]) || '';
   d.hidden = false;
   if (!cur.cg) setActorDim(L.speaker);   // light the speaking actor, dim the rest (narration/protagonist dims all)
 }
@@ -1839,10 +1958,10 @@ async function advance() {
       await sceneFade(hex, 0, SCENE_FADE_MS);
       if (s !== story) break;
     }
-    if (op === 1) {   // a line: show it, play its voice (explicit a[4], else se<textid>_jp when voiced), wait for the tap
-      s.cur = { speaker: args[0], textid: args[2] };
+    if (op === 1) {   // a line: show it (first <p/> part), play its voice when voiced, wait for the tap
+      setLine(args[0], args[2]);
       s.waiting = true; showLine();
-      playVoice(args[3] === 1 ? args[2] : 0);   // voiced -> se<textid>_jp (args[4] is a cast id, not a voice clip)
+      playVoice(args[3] === 1 ? args[2] : 0);   // voiced -> se<textid>_jp; plays for the first part only (a <p/> page break does not replay it)
       break;
     }
     if (op === -2) {   // wait-for-tap gate: hold with the dialogue hidden (e.g. a scene opens at its first frame and its camera plays only after a tap)
@@ -1855,6 +1974,7 @@ async function advance() {
     }
     try { await STORY_OPS[op]?.(args); } catch (e) {}
     if (s !== story) break;   // room switched or exited while awaiting
+    if (s.gateAfter) { s.gateAfter = false; s.waiting = true; break; }   // op16 self-fade hide: hold on the empty backdrop (current line still up) until a tap, then the actor-in ops run
   }
   // Ran out of steps without an op-1 fade-out: hold here (last line stays up); a tap returns to the room list.
   if (s === story && s.at >= s.steps.length && last !== -1) s.ended = true;
@@ -1868,6 +1988,8 @@ function storyTap() {
   if (story.debug) { story.debug = false; $('dbg').hidden = true; story.waiting = false; $('dialog').hidden = true; advance(); return true; }
   if (story.ended) { endStory(); return true; }   // reached the end of the room: a tap fades out and returns to the room list
   if (!story.waiting) return false;
+  const L = story.cur;
+  if (L && L.parts && L.part + 1 < L.parts.length) { L.part++; showLine(); return true; }   // a <p/> page break: show the next part, no new voice, still waiting for the tap
   story.waiting = false;
   advance();   // the dialogue box stays up showing the last line (a scene change / next line hides or updates it)
   return true;
@@ -1884,11 +2006,12 @@ async function runStep(instant) {   // execute the step at story.at and advance 
     const hex = s.fadeInPending; s.fadeInPending = null;
     if (instant) sceneFade(hex, 0, 0); else await sceneFade(hex, 0, SCENE_FADE_MS);
   }
-  if (op === 1) { s.cur = { speaker: args[0], textid: args[2] }; showLine(); if (!instant) playVoice(args[3] === 1 ? args[2] : 0); }
+  if (op === 1) { setLine(args[0], args[2]); showLine(); if (!instant) playVoice(args[3] === 1 ? args[2] : 0); }
   else if (op === -2 || op === -1) { /* gate / end: in the stepper these just stop here (no wait, no room-end) */ }
   else if (op === 15) { /* a timing wait: instant when stepping, so it never blocks the keys */ }
   else if (instant && SOUND_OPS.has(op)) { /* skip sounds during an instant replay */ }
   else { try { await STORY_OPS[op]?.(args); } catch (e) {} }
+  s.gateAfter = false;   // the debug stepper paces manually, so an op16 self-fade hide does not auto-hold here
   return step;
 }
 async function seekTo(n) {   // make exactly steps [0, n) have run, by rebuilding the room and replaying instantly
@@ -1957,16 +2080,25 @@ function sceneFade(hex, to, ms) {   // rAF-tween the #storyfade cover opacity (c
 // before the next line / wait / gate - so the scene appears already at the close-up framing the following op22/op26 set.
 async function sceneStep([scene, transition, color, camX, camY, camZ, roll, visible]) {
   stopTremble();   // a type-4 tremble clears on the transition to the next scene (confirmed in-game)
-  fxStopAllLoops();   // op55 range loops stop on a scene change (Dumper's assumption for the 6 that have no explicit stop)
+  fxStopAll();   // a scene change / end stops ALL effects (op54 slots + op55 loops) and clears live particles, as in the game
+  camToken++; rollToken++;   // cancel any running mode-3 ping-pong camera / roll loop from the scene we are leaving
   const show = scene !== 0 && visible !== 0;
   const selfFade = transition !== 0;
   const col = (color >>> 0) & 0xffffff, hex = col >= 0x202020 ? col.toString(16).padStart(6, '0') : '000000';   // tiny values are typos -> black
   if (selfFade && !seeking) await sceneFade(hex, 1, SCENE_FADE_MS);   // cover to the fade colour (a showing line darkens under it)
   if (!story) return;
-  $('dialog').hidden = true;   // a scene change clears the dialogue: the scene shows no text box before the next line
-  if (show) { await loadScene(scene); if (!story) return; revealScene(); }
-  else { await sceneToSprites(); if (!story) return; }
-  if (selfFade && !seeking) story.fadeInPending = hex;   // reveal after the framing / setup steps run (see advance / runStep)
+  if (show) {
+    $('dialog').hidden = true;   // a CG reveal shows no text box before its first line
+    await loadScene(scene); if (!story) return; revealScene();
+    if (selfFade && !seeking) story.fadeInPending = hex;   // reveal after the framing / setup steps run, so the scene appears already framed (see advance / runStep)
+  } else {
+    await sceneToSprites(); if (!story) return;   // back to the room backdrop + the VN actor (still hidden; op2 fades her in)
+    if (selfFade && !seeking) {
+      await sceneFade(hex, 0, SCENE_FADE_MS);   // reveal the empty backdrop now, with the current line still showing
+      if (!story) return;
+      story.gateAfter = true;   // the game then holds on the empty backdrop until a tap, before the actor-in ops (op3/op2) run
+    }
+  }
 }
 
 // op-1: the game fades to black and ends the room. Fade the overlay, then exit and return to the room list.
@@ -1983,6 +2115,7 @@ function exitStory() {
   if (!story) return;
   camToken++; fadeToken++; rollToken++;
   stopStorySound();
+  clearStoryAudio();   // free the prefetched audio blobs for this room
   fxStopAllLoops();   // stop any op55 range loops before dropping the story
   story = null;
   if (player) { player.roll = 0; player.config.backgroundColor = $('bgc').value + 'ff'; }   // opaque again for the outfit
@@ -2020,13 +2153,14 @@ async function startStory(roomIndex, noAuto) {
   fxStopAllLoops();   // stop any op55 range loops from a previous room / debug rebuild
   if (window.TKFX) TKFX.clear();   // drop any lingering particle effects
   story = { data, scene, room: roomIndex, steps, text: data.lines, cur: null, at: 0, layers: {}, waiting: false, busy: false, token,
-            cast: room.cast || [], castName: room.castName || [], actors: {}, effects: room.effects || [], fx: {}, fxLoops: {}, ended: false };   // fx: slot -> effect state; fxLoops: first slot -> op55 range loop (op51-55)
+            cast: room.cast || [], castName: room.castName || [], actors: {}, effects: room.effects || [], fx: {}, fxLoop: null, ended: false, gateAfter: false };   // fx: slot -> op54 effect state; fxLoop: the single active op55 range loop; gateAfter: hold for a tap after an op16 self-fade hide
   renderRail();
   $('storyfade').style.opacity = '0';
   document.body.classList.add('story-playing');   // hide the player UI, show the back button, drop the dialog
   player.config.backgroundColor = '00000000';     // transparent clear, so the backdrop shows in the gaps
   showBg(room.bg || 0, 0);               // the room-open background (savg header, same numbers as op9); op9 changes it later
   if (!noAuto) playMusic(room.bgm);      // the room-open music (savg header, same numbers as op10); op10 changes it later
+  if (!noAuto) preloadStoryAudio();      // download this room's voice lines / clips in play order, so a tap has no audio delay
   if (hasActor) {                        // VN intro: the character's own model, hidden until op2 fades her in
     await showActor();
     if (!story || story.token !== token) return;

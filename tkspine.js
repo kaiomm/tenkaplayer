@@ -2586,6 +2586,7 @@ function scaled(img, scale) {
 function makeTexture(gl, image) {
   const t = gl.createTexture();
   gl.bindTexture(gl.TEXTURE_2D, t);
+  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);   // the atlas UVs assume an unflipped texture; set it explicitly so a flip left on by another drawer (tkfx) never scrambles this one
   gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
   gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, image);
   gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);

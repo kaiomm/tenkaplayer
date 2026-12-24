@@ -72,7 +72,29 @@ const FS = 'precision mediump float; varying vec2 v_uv; varying vec4 v_col;' +
 
 let prog = null, loc = null, vbuf = null, ibuf = null, verts = null, idx = null, nv = 0, ni = 0, maxV = 8192;
 const STRIDE = 8;   // x y u v r g b a
+// All of tkfx's GL objects (program, buffers, textures) belong to one GL context. The player can replace that
+// context - a new character makes a new canvas, and a lost context is restored (sometimes on the same canvas) -
+// after which the old objects are invalid and reusing them gives INVALID_OPERATION and garbled effects. useGl()
+// notices the change and rebuilds everything against the live context.
+let curGl = null;
+function resetGL(gl) {
+  prog = null; loc = null; vbuf = null; ibuf = null; verts = null; idx = null; nv = 0; ni = 0;
+  curColor = null; curAlpha = null; curAdd = -1;
+  whiteTex = null;                                  // remade on demand by white()
+  for (const [name, e] of texCache) { e.tex = gl.createTexture(); e.loaded = false; fillTex(gl, e, name); }   // keep each entry object (templates hold refs); give it a fresh texture in this context
+}
+function useGl(gl) {
+  if (gl === curGl) return;
+  curGl = gl;
+  resetGL(gl);
+  const cv = gl.canvas;
+  if (cv && !cv._tkfxHooked) {   // a context restored on the same canvas keeps the same gl object, so identity can't catch it: rebuild on the event
+    cv._tkfxHooked = true;
+    cv.addEventListener('webglcontextrestored', () => { if (gl === curGl) resetGL(gl); });
+  }
+}
 function initGL(gl) {
+  useGl(gl);
   if (prog) return;
   const sh = (ty, src) => { const s = gl.createShader(ty); gl.shaderSource(s, src); gl.compileShader(s);
     if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s)); return s; };
@@ -93,25 +115,30 @@ function white(gl) { if (whiteTex) return whiteTex; whiteTex = gl.createTexture(
   gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([255, 255, 255, 255]));
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR); return whiteTex; }
 
-const texCache = new Map();   // name -> {tex, loaded} per gl (one gl here)
-function loadTex(gl, name, base) {
-  if (!name) return null;
-  let e = texCache.get(name);
-  if (e) return e;
-  e = { tex: gl.createTexture(), loaded: false };
-  texCache.set(name, e);
+const texCache = new Map();   // name -> {tex, loaded, base}; the textures live in the current GL context (rebuilt by resetGL)
+function fillTex(gl, e, name) {   // (re)load the image into e.tex for the current context
   const img = new Image();
   img.crossOrigin = 'anonymous';   // the textures come from the asset server (another origin) on the live site; WebGL needs a CORS request
   img.onload = () => {
+    if (gl !== curGl) return;   // the context was replaced while this loaded; resetGL has issued a fresh load, so drop this one
     gl.bindTexture(gl.TEXTURE_2D, e.tex);
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);   // restore the default: this is a shared GL context, and tkspine's texture uploads must not inherit the flip (it scrambles the next scene/model)
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     e.loaded = true;
   };
-  img.src = base + 'tex/' + encodeURIComponent(name) + '.webp';   // some names have a space (e.g. "Blade_Line Glow_rgb") - encode for the R2 key
+  img.src = e.base + 'tex/' + encodeURIComponent(name) + '.webp';   // some names have a space (e.g. "Blade_Line Glow_rgb") - encode for the R2 key
+}
+function loadTex(gl, name, base) {
+  if (!name) return null;
+  let e = texCache.get(name);
+  if (e) return e;
+  e = { tex: gl.createTexture(), loaded: false, base };
+  texCache.set(name, e);
+  fillTex(gl, e, name);
   return e;
 }
 
@@ -140,6 +167,7 @@ function templateFor(id, base) {
 }
 // Resolve GL resources for a template against this gl (once).
 function prepare(gl, t) {
+  useGl(gl);
   if (t.ready) return;
   const d = t.data, nodes = d.nodes;
   // effect-space offset of each node (walk parents; 2D position only, scaled; rotation ignored for now)
