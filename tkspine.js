@@ -2885,8 +2885,11 @@ class Player {
     r.begin(proj);
     drawQuads(false);
     if (place) {
-      const a = place[2] * Math.PI / 180, c = Math.cos(a), s = Math.sin(a);
-      r.begin(new Float32Array([sx * c, sy * s, 0, -sx * s, sy * c, 0, sx * (place[0] - x), sy * (place[1] - y), 1]));
+      // A placed skeleton (scene `pos`) still follows the camera roll: pos[2] is a turn ON TOP of the roll, not
+      // instead of it. Combine the roll (rad) with pos[2], and roll the placement offset too. Equals proj x place
+      // and is identical to the old matrix at roll 0, so unrolled scenes are unaffected (Dumper).
+      const a = place[2] * Math.PI / 180 + rad, ca = Math.cos(a), sa = Math.sin(a), dx = place[0] - x, dy = place[1] - y;
+      r.begin(new Float32Array([sx * ca, sy * sa, 0, -sx * sa, sy * ca, 0, sx * (c * dx - s * dy), sy * (s * dx + c * dy), 1]));
     }
     r.draw(this.skeleton);
     if (place) r.begin(proj);
