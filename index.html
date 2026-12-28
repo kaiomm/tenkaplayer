@@ -1211,19 +1211,19 @@ const STORY_OPS = {
   17: a => actorMove(...a),                                        // VN sprite: move / scale the actor; blocks so chained moves run in sequence
   18: ([slot, play, then]) => actorAction(slot, play, then),       // VN sprite: play action anim (1 = hit, N>=11 = Act_N) then settle into `then`
   19: ([slot, n]) => actorSkin(slot, n),                           // VN sprite: set the actor's skin to Lv<n> (she returns from a CG in a new outfit state) (Dumper)
-  // op13 amplitude - type 1 (nod) / type 2 (head shake) are FIXED gestures: `c` is 0 in ~97% of their uses (corpus),
-  // so their constant amplitude (A=120) is correct; type 1 confirmed vs the game by the user.
-  // type 3 (jolt) DOES use `c` as strength - it spans 0-1500 independent of ms across 109 uses. We now wire it as
-  // screenShake(c>0 ? c*0.05 : 9, ms), reusing op12 sub 9's scale (c=0 = a DEFAULT jolt, not off). This is a GUESS
-  // pending Dumper (op13-amplitude-question.md): the exact c->px multiplier, whether type 3 shares op12 sub 9's
-  // handler, and whether type 4's c (1000/2000/5000) sets tremble strength (left fixed ~55 for now - only 8 uses).
-  // Verify later with: 10673 s17[400,300]/s20[200,200] (cleanest), 12122 s3/s28/s37, 10243 s3[200]/s12[400].
+  // op13 shake. type 1 (nod) / type 2 (head shake) are FIXED gestures: `c` is 0 in ~97% of their uses (corpus), so
+  // their constant amplitude (A=120) is correct; type 1 confirmed vs the game by the user. type 3 is a PER-ACTOR jolt
+  // (NOT whole-stage - confirmed by the user + frame analysis of 10106 room 1: only the shaken actor moves, backdrop
+  // and box still), so it goes to actorJolt(slot, ...), not screenShake. `c` is its strength (spans 0-1500 across 109
+  // uses, independent of ms; c=0 = a default jolt). The c->amplitude scale (c*0.12 world units) is PROVISIONAL,
+  // pending the 10212 multiplier clip; the game's exact multiplier is not in any readable file (Dumper: it's in the
+  // encrypted handler). type 4's c (1000/2000/5000) may set tremble strength (left fixed ~55 - only 8 uses).
   // The 5th arg (trailing) is a PAUSE: after firing the shake the script blocks `trail` ms before the next step
   // (Dumper's corpus + the user's 10029 room-2 video: nod then a beat, then the sfx/exit). IMPLEMENTED below as
   // sleep(trail) (0 = none, skipped while seeking); the shake animation plays on its own meanwhile.
-  13: ([slot, type, c, ms, trail]) => {   // shake: 1 = actor vertical, 2 = actor horizontal, 3 = whole stage, 4 = continuous tremble (c>0 start, c=0 stop)
+  13: ([slot, type, c, ms, trail]) => {   // shake: 1 = actor vertical, 2 = actor horizontal, 3 = per-actor jolt, 4 = continuous tremble (c>0 start, c=0 stop)
     if (type === 1) actorShake(slot, 'y', ms); else if (type === 2) actorShake(slot, 'x', ms);
-    else if (type === 3) screenShake(c > 0 ? Math.min(28, c * .05) : 9, ms); else if (type === 4) actorTremble(slot, c > 0);
+    else if (type === 3) actorJolt(slot, c > 0 ? c * .12 : 70, ms); else if (type === 4) actorTremble(slot, c > 0);
     const pause = Math.max(0, trail || 0);   // trailing arg: the script blocks `trail` ms before the next step (Dumper) - the shake plays on its own meanwhile
     return pause && !seeking ? sleep(pause) : undefined;
   },
@@ -1677,6 +1677,32 @@ function actorShake(slot, axis, ms) {
     const t = (now - t0) / dur;
     if (t >= 1) { target[axis] = base; return; }
     target[axis] = base - A * Math.sin(t * 2 * Math.PI);   // one swing, negative first (the game's curve)
+    requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+}
+// op13 type 3: a per-actor JOLT - a quick decaying shake of ONE actor (the slot), both axes. Confirmed per-actor by
+// the user + frame analysis (10106 room 1: only the shaken elf moves; the backdrop and dialogue box stay dead still,
+// so it is NOT the whole-stage shake that op12 sub 9 is). The main (slot 10) jolts the camera (view) so it moves
+// against the static backdrop; an extra jolts its own world x/y. Shares the actor-shake token, so a later shake on
+// the same actor cancels it. Amplitude is from c (world units) - PROVISIONAL scale (c*0.12, default 70 for c=0),
+// pending the 10212 multiplier clip (measure peak offset / screen width * 1242 = canvas units).
+function actorJolt(slot, amp, ms) {
+  if (seeking) return;   // a shake leaves no lasting state - skip during a debug rewind-replay
+  const main = slot === 10;
+  const target = main ? view : (story.actors[slot] && story.actors[slot].extra);
+  if (!target) return;
+  const A = Math.max(20, amp || 70), dur = Math.max(120, ms || 300), t0 = performance.now();
+  const bx = target.x || 0, by = target.y || 0;
+  const token = main ? ++viewShakeToken : (target._sk = (target._sk || 0) + 1);
+  const live = () => main ? token === viewShakeToken : token === target._sk;
+  const tick = now => {
+    if (!live()) return;
+    const t = (now - t0) / dur;
+    if (t >= 1) { target.x = bx; target.y = by; return; }
+    const d = A * (1 - t);
+    target.x = bx + (Math.random() * 2 - 1) * d;
+    target.y = by + (Math.random() * 2 - 1) * d;
     requestAnimationFrame(tick);
   };
   requestAnimationFrame(tick);
