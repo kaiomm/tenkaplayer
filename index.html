@@ -1509,9 +1509,12 @@ function actorSkin(slot, n) {
   }
 }
 // op17 [slot, x, y, scale%, ms, ease, delay]: slot 10 moves the camera; an extra moves/scales in world space, tweened
-// over ms. Blocking model (Dumper, inferred): a single move does NOT hold the script, but a new move on an actor that
-// is still moving waits for the previous move to finish, then starts and lets the script carry on (so a chain reaches
-// each waypoint, and whatever follows overlaps the last move). An op2 entry passes blockFull to wait for the whole slide.
+// over ms. Blocking model (Dumper, measured against game_10050_r0_62015_full.mp4): (1) wait for this actor's previous
+// move to finish; (2) start this move; (3) if delay > 0, hold the script for `delay` ms while the move plays, then carry
+// on (delay 0: carry on at once). The move keeps playing under later steps; a following op17 on the same actor starts
+// after whichever is longer, the move or the pause. So the kick's step 53 (1200 ms zoom-out) finishes, then step 54's
+// zoom-in starts and 300 ms into it (its delay) the effect fires, and she lands ~200 ms later. An op2 entry passes
+// blockFull to wait for the whole slide instead.
 let actorToken = 0, viewMoving = null;
 function actorMove(slot, x, y, scale, ms, ease_, delay_, blockFull) {
   if (cur.cg) return Promise.resolve();
@@ -1522,13 +1525,15 @@ function actorMove(slot, x, y, scale, ms, ease_, delay_, blockFull) {
       if (stop()) return res(); step(e); if (t < 1) requestAnimationFrame(tick); else res(); };
     requestAnimationFrame(tick);
   });
-  // wait for this actor's prior move to finish, start the new one, and (only for an entry) wait for it too
+  // wait for this actor's prior move to finish, start the new one, then (op17 trailing arg) hold the script `delay` ms
+  // while it plays; an op2 entry waits for the whole slide instead.
   const serialize = async (getPrior, setMoving, run) => {
     const prior = getPrior();
     if (prior) await prior;
     const done = run();
     setMoving(done); done.then(() => { if (getPrior() === done) setMoving(null); });
     if (blockFull) await done;
+    else if (delay_ && !seeking) await new Promise(r => setTimeout(r, delay_));
   };
   if (slot === 10) {
     const to = { zoom: (scale || 100) / 100, x: -(x || 0), y: -(y || 0) };
@@ -1785,6 +1790,8 @@ const EASE_FNS = {
   4: t => -(Math.cos(Math.PI * t) - 1) / 2,                      // InOutSine
   7: t => t < .5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2,        // InOutQuad
   10: t => t < .5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2,   // InOutCubic
+  12: t => 1 - (1 - t) ** 4,                                     // OutQuart (e.g. 10050's step-53 zoom-out)
+  26: t => 2.70158 * t * t * t - 1.70158 * t * t,                // InBack, overshoot 1.70158 (the kick's step-54 zoom-in winds up first)
 };
 const camEase = e => EASE_FNS[e] || EASE_FNS[7];
 // Camera roll: degrees x 100, tweened over ms (mode 0 or no ms = jump). The renderer reads player.roll.
