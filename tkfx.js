@@ -18,8 +18,10 @@ function keyAt(keys, t) {
     const a = keys[i - 1], b = keys[i];
     if (t <= b[0]) {
       const d = b[0] - a[0]; if (d <= 0) return a[1];
+      const ot = a[3], it = b[2];
+      if (typeof ot !== 'number' || !isFinite(ot) || typeof it !== 'number' || !isFinite(it)) return a[1];   // stepped key ("inf" slope): hold the left value
       const s = (t - a[0]) / d, s2 = s * s, s3 = s2 * s;
-      return (2 * s3 - 3 * s2 + 1) * a[1] + (s3 - 2 * s2 + s) * d * a[3] + (3 * s2 - 2 * s3) * b[1] + (s3 - s2) * d * b[2];
+      return (2 * s3 - 3 * s2 + 1) * a[1] + (s3 - 2 * s2 + s) * d * ot + (3 * s2 - 2 * s3) * b[1] + (s3 - s2) * d * it;
     }
   }
   return keys[keys.length - 1][1];
@@ -58,17 +60,23 @@ function gradient(g, t, rnd) {
   const rgb = lerpKeys(g.color, t, 3), a = lerpKeys(g.alpha, t, 1);
   return [rgb[0], rgb[1], rgb[2], a[0]];
 }
-// A random spawn offset within the emitter's shape. Only a disc (type 10) places particles off-origin (ShapeModule
-// m_Scale multiplies it - a radius-930 disc, not ~1); every other shape spawns at the origin (as in the reference).
+// A random spawn offset within the emitter's shape (x,y only), scaled by ShapeModule.m_Scale. Sphere/hemisphere/cone/
+// cone-volume/circle (0/2/4/8/10) spawn on a disc (radiusThickness carves an inner ring, arc limits the sweep); a box (5)
+// spawns uniformly in -.5..5 of the scale; everything else (e.g. cone-from-a-point type 6) spawns at the origin.
 function shapePoint(sh) {
-  if (!sh || !sh.enabled || sh.type !== 10) return [0, 0];
-  const rv = sh.radius, R = (rv && rv.value != null ? rv.value : rv) || 0;
-  if (!R) return [0, 0];
-  const rt = sh.radiusThickness != null ? sh.radiusThickness : 1, inner = Math.max(0, 1 - rt);
-  const q = R * Math.sqrt(inner * inner + (1 - inner * inner) * Math.random());
-  const ang = Math.random() * 2 * Math.PI;
-  const sc = sh.m_Scale || [1, 1, 1];
-  return [q * Math.cos(ang) * sc[0], q * Math.sin(ang) * sc[1]];
+  if (!sh || !sh.enabled) return [0, 0];
+  const sc = sh.m_Scale || [1, 1, 1], type = sh.type;
+  if (type === 5) return [(Math.random() - 0.5) * sc[0], (Math.random() - 0.5) * sc[1]];
+  if (type === 0 || type === 2 || type === 4 || type === 8 || type === 10) {
+    const rv = sh.radius, R = (rv && rv.value != null ? rv.value : rv) || 0;
+    if (!R) return [0, 0];
+    const rt = sh.radiusThickness != null ? sh.radiusThickness : 1, inner = Math.max(0, 1 - rt);
+    const q = R * Math.sqrt(inner * inner + (1 - inner * inner) * Math.random());
+    const av = sh.arc, arc = (av && av.value != null ? av.value : (typeof av === 'number' ? av : 360)) || 360;
+    const ang = Math.random() * arc * Math.PI / 180;
+    return [q * Math.cos(ang) * sc[0], q * Math.sin(ang) * sc[1]];
+  }
+  return [0, 0];
 }
 
 // ---- GL program for particles (separate colour + alpha textures, tint possibly >1 for HDR, premultiplied out) ----
@@ -212,7 +220,14 @@ function prepare(gl, t) {
     const matName = (r.m_Materials || [])[0], mat = matName && d.materials[matName];
     if (!mat) continue;
     const info = materialInfo(gl, mat, t.base);
-    if (info.distortion) { if (ps.EmissionModule) t.distortion = { ps, mask: info.color, off: worldOff(i) }; continue; }
+    if (info.distortion) {   // screen-distortion grab-pass; ScreenDistortion2 is a different shader we don't implement yet
+      if (ps.EmissionModule && !/ScreenDistortion2/i.test(mat.shader || '')) {
+        const im = ps.InitialModule || {};
+        t.distortion = { ps, mask: info.color, off: worldOff(i), life: Math.max(0.001, curve(im.startLifetime, 0)),
+          delay: curve(ps.startDelay, 0), startSize: curve(im.startSize, 0) };
+      }
+      continue;
+    }
     if (!ps.EmissionModule) continue;
     const mode = r.m_RenderMode == null ? 0 : r.m_RenderMode;
     let mesh = null;
@@ -239,7 +254,8 @@ class Instance {
   loopingEm(em) { return !this.once && (em.e.looping || this.loop); }
   dead() {
     for (const em of this.emitters) { if (em.parts.length) return false; if (this.on && (this.loopingEm(em) || em.t < em.e.length)) return false; }
-    if (this.t.distortion && this.on && this.age < 0.5) return false;
+    const dd = this.t.distortion;
+    if (dd && this.on && this.age < dd.delay + dd.life) return false;
     return true;
   }
   update(dt) {
@@ -280,6 +296,8 @@ class Instance {
     em.parts.push({ px0, py0, px: px0, py: py0, vx: Math.cos(dir) * spd, vy: Math.sin(dir) * spd, age: 0,
       life: Math.max(0.001, curve(init.startLifetime, 0, rl)),
       size: curve(init.startSize, 0, rsz),
+      sizeY: init.size3D && init.startSizeY != null ? curve(init.startSizeY, 0, rsz) : null,   // non-uniform size only in 3D-size mode
+      sizeZ: init.size3D && init.startSizeZ != null ? curve(init.startSizeZ, 0, rsz) : null,
       rot: curve(init.startRotation, 0, rrot) || 0,
       col: gradient(init.startColor, 0, rcol),   // {min,max} evaluated now
       r: Math.random(), rc: Math.random(), rf: Math.random(), rv: Math.random(), rz: Math.random() });
@@ -321,10 +339,14 @@ class Instance {
     for (const em of this.emitters) {
       const ps = em.e.ps, size = ps.SizeModule, color = ps.ColorModule, custom = ps.CustomDataModule, rotM = ps.RotationModule;
       const mat = em.e.mat, uvm = ps.UVModule && ps.UVModule.enabled ? ps.UVModule : null;
-      const mesh = em.mesh, aligned = mesh && em.align === 4;
+      const mesh = em.e.mesh, aligned = !!mesh && em.e.align === 4;
+      const sep = size && size.enabled && size.separateAxes;
       for (const p of em.parts) {
         const lt = p.age / p.life;
-        let sz = p.size * (size && size.enabled ? curve(size.curve, lt, p.r) : 1);
+        const sc = size && size.enabled ? curve(size.curve, lt, p.r) : 1;
+        const szx = p.size * sc;                                                      // size over life; non-uniform only in size3D / separateAxes
+        const szy = (p.sizeY == null ? p.size : p.sizeY) * (sep && size.y ? curve(size.y, lt, p.r) : sc);
+        const szz = (p.sizeZ == null ? p.size : p.sizeZ) * (sep && size.z ? curve(size.z, lt, p.r) : sc);
         // colour: min(startColour,1) * ColorModule, then (HDR only) * CustomDataModule.color0, unclamped
         let r = Math.min(p.col[0], 1), g = Math.min(p.col[1], 1), b = Math.min(p.col[2], 1), a = Math.min(p.col[3], 1);
         if (color && color.enabled) { const cg = gradient(color.gradient, lt, p.rc); r *= cg[0]; g *= cg[1]; b *= cg[2]; a *= cg[3]; }
@@ -358,7 +380,7 @@ class Instance {
           const ca = Math.cos(ang), sa = Math.sin(ang), P = mesh.pos, UV = mesh.uv, IDX = mesh.index, nverts = P.length;
           mverts.length = 0;
           for (let vi = 0; vi < nverts; vi++) {
-            const X = P[vi][0] * sz, Y = P[vi][1] * sz, Z = P[vi][2] * sz;
+            const X = P[vi][0] * szx, Y = P[vi][1] * szy, Z = P[vi][2] * szz;
             let Xr = X * ca - Y * sa, Yr = X * sa + Y * ca;   // z-rotation (Zr = Z)
             if (aligned) { const nx = Xr * rtx + Yr * upx + Z * fwx, ny = Xr * rty + Yr * upy + Z * fwy; Xr = nx; Yr = ny; }
             const vx = cx + Xr * f.kx, vy = cy + f.ys * Yr * f.ky;
@@ -367,13 +389,12 @@ class Instance {
           }
           pushMesh(gl, mat, mverts, IDX, r, g, b, a);
         } else {
-          const hw = sz * f.kx * 0.5, ca = Math.cos(ang), sa = Math.sin(ang);
-          // corners for uv (0,0),(1,0),(1,1),(0,1): U,V in -hw..hw
-          const cU = ca, sU = sa;
-          const X00 = cx + (-hw) * cU - (-hw) * sU, Y00 = cy + f.ys * ((-hw) * sU + (-hw) * cU);
-          const X10 = cx + (hw) * cU - (-hw) * sU, Y10 = cy + f.ys * ((hw) * sU + (-hw) * cU);
-          const X11 = cx + (hw) * cU - (hw) * sU, Y11 = cy + f.ys * ((hw) * sU + (hw) * cU);
-          const X01 = cx + (-hw) * cU - (hw) * sU, Y01 = cy + f.ys * ((-hw) * sU + (hw) * cU);
+          const hw = szx * f.kx * 0.5, hh = szy * f.ky * 0.5, cU = Math.cos(ang), sU = Math.sin(ang);
+          // corners for uv (0,0),(1,0),(1,1),(0,1): local (-hw,-hh)..(hw,hh) rotated by ang
+          const X00 = cx + (-hw) * cU - (-hh) * sU, Y00 = cy + f.ys * ((-hw) * sU + (-hh) * cU);
+          const X10 = cx + (hw) * cU - (-hh) * sU, Y10 = cy + f.ys * ((hw) * sU + (-hh) * cU);
+          const X11 = cx + (hw) * cU - (hh) * sU, Y11 = cy + f.ys * ((hw) * sU + (hh) * cU);
+          const X01 = cx + (-hw) * cU - (hh) * sU, Y01 = cy + f.ys * ((-hw) * sU + (hh) * cU);
           pushQuad(gl, mat, X00, Y00, X10, Y10, X11, Y11, X01, Y01, r, g, b, a, tu0, tv0, tu0 + tus, tv0 + tvs);
         }
       }
@@ -382,12 +403,12 @@ class Instance {
   // Screen-distortion grab-pass (node 1): grab the canvas, zoom it out about the screen centre in a soft circle, twice.
   distort(gl, W, H) {
     const dd = this.t.distortion; if (!dd) return;
-    const l = this.age / 0.5; if (l < 0 || l >= 1) return;
+    const l = (this.age - dd.delay) / dd.life; if (l < 0 || l >= 1) return;
     const mask = dd.mask; if (!mask || !mask.loaded) return;
     const dp = dd.ps, Kc = H / 2688, K = Kc * (this.sx / 100);
     const AX = W / 2 + (this.ox / 100) * Kc, AY = H / 2 - (this.oy / 100) * Kc;
-    const cx = AX, cyBu = H - (AY + 78 * K);
-    const half = 1500 * (dp.SizeModule ? curve(dp.SizeModule.curve, l) : 1) * K / 2;
+    const cx = AX + dd.off.x * K, cyBu = H - (AY - dd.off.y * K);   // node's own pos (62015: [0,-78,0] -> 78 px below the anchor)
+    const half = dd.startSize * (dp.SizeModule ? curve(dp.SizeModule.curve, l) : 1) * K / 2;
     const z = 1 - (dp.CustomDataModule ? curve(dp.CustomDataModule.vector0_0, l) : 0);
     const alpha = dp.ColorModule ? gradient(dp.ColorModule.gradient, l)[3] : 0;
     if (half <= 0 || alpha <= 0) return;
