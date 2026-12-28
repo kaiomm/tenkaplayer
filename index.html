@@ -1835,8 +1835,9 @@ function playClip(name, loop) {
   return a;
 }
 function stopClip(key) { if (storySound[key]) { storySound[key].pause(); storySound[key] = null; } }
-function playSfx(n) { playClip('se' + n); }
-function playLoopSound(n) { stopClip('loop'); if (n) storySound.loop = playClip('se' + n, true); }
+const sfxClip = n => 'se' + n + (n >= 100000 ? '_' + voiceLang : '');   // op11/op31: n>=100000 is a voice clip (se<n>_<lang> in voices/), below it an effect (se<n> in se/) (Dumper)
+function playSfx(n) { playClip(sfxClip(n)); }
+function playLoopSound(n) { stopClip('loop'); if (n) storySound.loop = playClip(sfxClip(n), true); }
 function playMusic(n) { stopClip('music'); if (n) storySound.music = playClip('bgm' + String(n).padStart(3, '0'), true); }
 // A story voice in the menu's voice language (voiceLang, auto jp/zh from the display language), falling back to
 // the other language for the lines that exist in only one (31 jp-only, 18 zh-only).
@@ -1891,7 +1892,7 @@ function storyAudioUrls() {
     if (op === 1) { const v = storyVoiceId(a); if (v) add(audioUrl('se' + v + '_' + lang)); }   // a voiced line
     else if (op === 30) { if (a[0]) add(audioUrl('se' + a[0] + '_' + lang)); }                 // op30 voice loop
     else if (op === 10) { if (a[0]) add(audioUrl('bgm' + String(a[0]).padStart(3, '0'))); }    // op10 music
-    else if (op === 11 || op === 31) { if (a[0]) add(audioUrl('se' + a[0])); }                 // op11 sfx / op31 loop sound
+    else if (op === 11 || op === 31) { if (a[0]) add(audioUrl(sfxClip(a[0]))); }               // op11 sfx / op31 loop sound (n>=100000 = voice clip)
   }
   return out;
 }
