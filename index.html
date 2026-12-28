@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>TenkaPlayer</title>
 <script src="tkspine.js?v=19"></script>
-<script src="tkfx.js?v=4"></script>
+<script src="tkfx.js?v=5"></script>
 <style>
   :root { --bg: #1b1d22; --panel: #24272e; --text: #e6e6e6; --muted: #9aa0aa; --accent: #e8a33d; }
   * { box-sizing: border-box; }
@@ -1880,12 +1880,15 @@ function stopStorySound() { stopClip('loop'); stopClip('music'); stopClip('voice
 // Download a room's audio ahead of play. storyAudioUrls() lists every clip the script will play, in order; they are
 // fetched one at a time into blobs so the earliest-needed are ready first. Reset on room change / exit.
 let storyAudioCtl = null;
+// op1 voice: s[4] (a[3]) picks the clip - 0 = none, 1 = se<textid>, anything else = se<that number> (Dumper).
+const storyVoiceId = a => a[3] ? (a[3] === 1 ? a[2] : a[3]) : 0;
+const stripTags = s => (s || '').replace(/<[^>]+>/g, '');   // names (and text) can carry <color=...> tags the game renders but we draw plain
 function storyAudioUrls() {
   if (!story) return [];
   const out = [], seen = new Set(), add = u => { if (u && !seen.has(u)) { seen.add(u); out.push(u); } };
   const lang = voiceLang;
   for (const [op, ...a] of story.steps) {
-    if (op === 1) { if (a[3] === 1 && a[2]) add(audioUrl('se' + a[2] + '_' + lang)); }         // a voiced line
+    if (op === 1) { const v = storyVoiceId(a); if (v) add(audioUrl('se' + v + '_' + lang)); }   // a voiced line
     else if (op === 30) { if (a[0]) add(audioUrl('se' + a[0] + '_' + lang)); }                 // op30 voice loop
     else if (op === 10) { if (a[0]) add(audioUrl('bgm' + String(a[0]).padStart(3, '0'))); }    // op10 music
     else if (op === 11 || op === 31) { if (a[0]) add(audioUrl('se' + a[0])); }                 // op11 sfx / op31 loop sound
@@ -1992,7 +1995,13 @@ function moveCamera(x, y, z, mode, ease, ms) {
 }
 
 // 0 narration, 1 the protagonist ("You"), >=10 the cast member in that slot (slot 10 = cast[0], 11 = cast[1], ...).
-const storyWho = speaker => {
+const storyWho = (speaker, nameId) => {
+  const names = story && story.data && story.data.names;
+  if (names && nameId) {   // s[5] = a CharacterStr name id that overrides the speaker's name; 1 = protagonist, an id with no entry = blank (narration)
+    if (nameId === 1) return 'You';
+    const n = names[nameId];
+    return n ? stripTags(n[lang] || n.en || '') : '';
+  }
   if (speaker === 0) return '';
   if (speaker === 1) return 'You';
   const cn = story && story.castName && story.castName[speaker - 10];
@@ -2001,15 +2010,15 @@ const storyWho = speaker => {
 };
 // A line's text can contain <p/> page breaks: the game shows each part on its own tap, and the voice plays only for
 // the first part. setLine splits it (for the current language) into story.cur.parts; showLine renders the current one.
-function setLine(speaker, textid) {
+function setLine(speaker, textid, nameId) {
   const line = story.text[textid] || {};
   const raw = line[lang] || line.en || '';
-  const parts = raw.split(/\s*<p\s*\/?>\s*/i).map(t => t.trim()).filter(t => t.length);
-  story.cur = { speaker, textid, parts: parts.length ? parts : [''], part: 0 };
+  const parts = raw.split(/\s*<p\s*\/?>\s*/i).map(t => stripTags(t).trim()).filter(t => t.length);
+  story.cur = { speaker, nameId, textid, parts: parts.length ? parts : [''], part: 0 };
 }
 function showLine() {
   const L = story.cur, d = $('dialog');
-  d.querySelector('.who').textContent = storyWho(L.speaker);
+  d.querySelector('.who').textContent = storyWho(L.speaker, L.nameId);
   d.querySelector('.text').textContent = (L.parts && L.parts[L.part]) || '';
   d.hidden = false;
   if (!cur.cg) setActorDim(L.speaker);   // light the speaking actor, dim the rest (narration/protagonist dims all)
@@ -2029,9 +2038,9 @@ async function advance() {
       if (s !== story) break;
     }
     if (op === 1) {   // a line: show it (first <p/> part), play its voice when voiced, wait for the tap
-      setLine(args[0], args[2]);
+      setLine(args[0], args[2], args[4]);
       s.waiting = true; showLine();
-      playVoice(args[3] === 1 ? args[2] : 0);   // voiced -> se<textid>_jp; plays for the first part only (a <p/> page break does not replay it)
+      playVoice(storyVoiceId(args));   // voice: 0 none / 1 se<textid> / else se<s4>; plays for the first part only (a <p/> page break does not replay it)
       break;
     }
     if (op === -2) {   // wait-for-tap gate: hold with the dialogue hidden (e.g. a scene opens at its first frame and its camera plays only after a tap)
@@ -2076,7 +2085,7 @@ async function runStep(instant) {   // execute the step at story.at and advance 
     const hex = s.fadeInPending; s.fadeInPending = null;
     if (instant) sceneFade(hex, 0, 0); else await sceneFade(hex, 0, SCENE_FADE_MS);
   }
-  if (op === 1) { setLine(args[0], args[2]); showLine(); if (!instant) playVoice(args[3] === 1 ? args[2] : 0); }
+  if (op === 1) { setLine(args[0], args[2], args[4]); showLine(); if (!instant) playVoice(storyVoiceId(args)); }
   else if (op === -2 || op === -1) { /* gate / end: in the stepper these just stop here (no wait, no room-end) */ }
   else if (op === 15) { /* a timing wait: instant when stepping, so it never blocks the keys */ }
   else if (instant && SOUND_OPS.has(op)) { /* skip sounds during an instant replay */ }

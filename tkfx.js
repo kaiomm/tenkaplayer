@@ -200,7 +200,8 @@ function prepare(gl, t) {
 class Instance {
   constructor(t) { this.t = t; this.on = true; this.age = 0;
     this.space = 1; this.ox = 0; this.oy = 0; this.oz = 0; this.sx = 100; this.sy = 100; this.rot = 0; this.h = 1000; this.loop = false; this.once = false;
-    this.emitters = t.emitters.map(e => ({ e, t: 0, acc: 0, cyc: 0, bursts: new Array((e.ps.EmissionModule.m_Bursts || []).length).fill(0), parts: [] })); }
+    this.emitters = t.emitters.map(e => { const d = curve(e.ps.startDelay, 0);   // honour the layer's start delay (clock begins below zero; no emission until it reaches 0)
+      return { e, t: d > 0 ? -d : 0, acc: 0, cyc: 0, bursts: new Array((e.ps.EmissionModule.m_Bursts || []).length).fill(0), parts: [] }; }); }
   setT(o) { for (const k of ['space', 'ox', 'oy', 'oz', 'sx', 'sy', 'rot', 'h', 'loop', 'once']) if (o[k] != null) this[k] = o[k]; return this; }
   stop() { this.on = false; }   // stop emitting; existing particles live out their lifetime
   loopingEm(em) { return !this.once && (em.e.looping || this.loop); }   // once = one play only, even if the prefab loops (op55 turns)
@@ -219,7 +220,7 @@ class Instance {
       const ps = em.e.ps, emit = ps.EmissionModule, life = em.e.length;
       const looping = this.loopingEm(em);
       em.t += dt;
-      if (this.on && (em.t <= life || looping)) {
+      if (this.on && em.t >= 0 && (em.t <= life || looping)) {   // em.t < 0 = still inside the start delay: no emission yet
         // looping emitter: re-arm its one-shot bursts at the start of each new cycle (else a burst-only word plays once)
         if (looping) { const cyc = Math.floor(em.t / life); if (cyc !== em.cyc) { em.cyc = cyc; for (let b = 0; b < em.bursts.length; b++) em.bursts[b] = 0; } }
         const phase = looping ? em.t % life : em.t;
@@ -278,6 +279,7 @@ class Instance {
     const baseTh = -this.rot / 100 * Math.PI / 180, bcos = Math.cos(baseTh), bsin = Math.sin(baseTh);   // op53 effect rotation (hundredths of a degree)
     for (const em of this.emitters) {
       const ps = em.e.ps, size = ps.SizeModule, color = ps.ColorModule, mat = em.e.mat;
+      const uvm = ps.UVModule && ps.UVModule.enabled ? ps.UVModule : null;   // tiled frame-sheet animation (e.g. the Circle ring sheet)
       for (const p of em.parts) {
         const lt = p.age / p.life;
         let w = p.size, hgt = p.sizeY == null ? p.size : p.sizeY;
@@ -292,9 +294,18 @@ class Instance {
         // the billboard itself is tilted by the effect rotation PLUS this particle's random start rotation
         const th = baseTh + (p.rot || 0), cos = Math.cos(th), sin = Math.sin(th);
         const dxX = cos * hw, dxY = sin * hw, dyX = -sin * hh, dyY = cos * hh;
+        let u0, v0, u1, v1;   // one frame of the tiled sheet (else undefined -> whole texture)
+        if (uvm) {
+          const nf = uvm.tilesX * uvm.tilesY;
+          const raw = (curve(uvm.startFrame, 0) || 0) + curve(uvm.frameOverTime, lt, p.rc) * nf;
+          let f = Math.floor(((raw % nf) + nf) % nf); if (f >= nf) f = nf - 1;
+          const col = f % uvm.tilesX, row = (f / uvm.tilesX) | 0;   // row 0 = TOP of the sheet
+          u0 = col / uvm.tilesX; u1 = (col + 1) / uvm.tilesX;
+          v0 = 1 - (row + 1) / uvm.tilesY; v1 = 1 - row / uvm.tilesY;   // textures upload FLIP_Y, so flip the row range
+        }
         batchQuad(gl, mat,
           cx - dxX - dyX, cy - dxY - dyY, cx + dxX - dyX, cy + dxY - dyY,
-          cx + dxX + dyX, cy + dxY + dyY, cx - dxX + dyX, cy - dxY + dyY, r, g, b, a);
+          cx + dxX + dyX, cy + dxY + dyY, cx - dxX + dyX, cy - dxY + dyY, r, g, b, a, u0, v0, u1, v1);
       }
     }
   }
@@ -302,7 +313,8 @@ class Instance {
 
 // ---- batching: group consecutive quads by texture+blend, flush on change ----
 let curColor = null, curAlpha = null, curAdd = -1;
-function batchQuad(gl, mat, x0, y0, x1, y1, x2, y2, x3, y3, r, g, b, a) {
+function batchQuad(gl, mat, x0, y0, x1, y1, x2, y2, x3, y3, r, g, b, a, u0, v0, u1, v1) {
+  if (u0 == null) { u0 = 0; v0 = 0; u1 = 1; v1 = 1; }   // default: the whole texture (no UV sheet)
   const colorTex = mat.color && mat.color.loaded ? mat.color.tex : white(gl);
   const alphaTex = mat.alpha && mat.alpha.loaded ? mat.alpha.tex : null;
   const add = mat.additive ? 1 : 0;
@@ -316,7 +328,7 @@ function batchQuad(gl, mat, x0, y0, x1, y1, x2, y2, x3, y3, r, g, b, a) {
   }
   const base = nv, v = verts;
   const push = (x, y, u, vv) => { const j = nv * STRIDE; v[j] = x; v[j + 1] = y; v[j + 2] = u; v[j + 3] = vv; v[j + 4] = r; v[j + 5] = g; v[j + 6] = b; v[j + 7] = a; nv++; };
-  push(x0, y0, 0, 0); push(x1, y1, 1, 0); push(x2, y2, 1, 1); push(x3, y3, 0, 1);
+  push(x0, y0, u0, v0); push(x1, y1, u1, v0); push(x2, y2, u1, v1); push(x3, y3, u0, v1);
   idx[ni++] = base; idx[ni++] = base + 1; idx[ni++] = base + 2; idx[ni++] = base; idx[ni++] = base + 2; idx[ni++] = base + 3;
 }
 function flush(gl) {
