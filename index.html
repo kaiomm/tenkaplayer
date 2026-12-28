@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>TenkaPlayer</title>
-<script src="tkspine.js?v=20"></script>
+<script src="tkspine.js?v=21"></script>
 <script src="tkfx.js?v=5"></script>
 <style>
   :root { --bg: #1b1d22; --panel: #24272e; --text: #e6e6e6; --muted: #9aa0aa; --accent: #e8a33d; }
@@ -1370,8 +1370,9 @@ async function ensureExtra(slot) {
     a.skeleton.setSkinByName(skin); a.skeleton.setSlotsToSetupPose();
     const anim = data.findAnimation('AVG_Idle') || data.findAnimation('Idle') || data.animations[0];
     if (anim) a.animationState.setAnimationWith(0, anim, true);
-    const [, , sx, sy] = poseOf(cid, '0');
+    const [px, py, sx, sy] = poseOf(cid, '0');
     a.flip = sx < 0; a.poseScale = Math.abs(sy) || 1;   // the character's own prefab scale (the main model's framing bakes this in; an extra must apply its own, else a differently-scaled model is too big/small)
+    a.poseX = px || 0; a.poseY = py || 0;                // and its prefab x/y offset, so it sits where the game places it (vertical framing)
     a.x = 0; a.y = 0; a.scale = EXTRA_SCALE; a.alpha = 0; a.visible = true;
     r.extra = a; player.extras.push(a);
     applyActorFaceOrDefault(a, r);   // apply the remembered face, or a neutral default so the setup pose's stacked Emo layers don't all show before op3
@@ -2126,7 +2127,8 @@ function showDbg() {
 }
 
 async function loadScene(id) {
-  const s = scenesNow().find(s => s.id === String(id)) || (cgs[cur.id] || []).find(s => s.id === String(id));
+  const want = String(id), all = cgs[cur.id] || [];   // on Nutaku, prefer the <scene>_nutaku version (op16 carries only the plain number)
+  const s = (isNutaku(cur.stage) && all.find(x => x.id === want + '_nutaku')) || scenesNow().find(x => x.id === want) || all.find(x => x.id === want);
   if (!s || cur.cg === s) return;   // no such scene, or already loaded
   await showScene(s);
   if (!story) return;
@@ -2221,7 +2223,8 @@ function exitStory() {
 async function startStory(roomIndex, noAuto) {
   const data = await storyData(cur.id);
   if (!data || !data.rooms[roomIndex]) return;
-  const room = data.rooms[roomIndex], scene = scenesNow().find(s => s.id === room.scene) || (cgs[cur.id] || []).find(s => s.id === room.scene);
+  const room = data.rooms[roomIndex], scns = cgs[cur.id] || [];
+  const scene = (isNutaku(cur.stage) && scns.find(s => s.id === room.scene + '_nutaku')) || scenesNow().find(s => s.id === room.scene) || scns.find(s => s.id === room.scene);
   if (!scene) return;
   camToken++; fadeToken++; rollToken++;
   shakeToken++; viewShakeToken++; blindToken++; clearBlinds(); stopTremble(); $('stage').style.transform = '';   // a clean slate (also on a debug-rewind rebuild)
@@ -2269,8 +2272,9 @@ async function openRooms() {
     const b = document.createElement('button');
     b.className = 'room';
     const img = document.createElement('img');
-    img.src = CGS + 'rooms/cgs' + cur.id + '_' + room.room + '.webp';
-    img.onerror = () => img.remove();
+    const rbase = CGS + 'rooms/cgs' + cur.id + '_' + room.room;
+    if (isNutaku(cur.stage)) { img.src = rbase + '_nutaku.webp'; img.onerror = () => { img.onerror = () => img.remove(); img.src = rbase + '.webp'; }; }   // Nutaku room art first, then the plain one, then the text label
+    else { img.src = rbase + '.webp'; img.onerror = () => img.remove(); }
     const label = (room.name && (room.name[lang] || room.name.en)) || 'Room ' + room.room;
     b.append(img, Object.assign(document.createElement('span'), { className: 'name', textContent: label }));
     b.onclick = () => { box.hidden = true; startStory(i); };
