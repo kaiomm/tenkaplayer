@@ -97,7 +97,7 @@ const DFS = 'precision highp float; uniform sampler2D u_grab; uniform sampler2D 
   ' float mask = texture2D(u_mask, vec2(u,v)).r * inside;' +
   ' float disp = (u_z - 1.0) * mask;' +                                   // z: 2 -> 1 over 0.5s; zoom-out about the screen centre
   ' vec2 s = vec2(F.x + (F.x - u_wh.x*0.5)*disp, F.y + (F.y - u_wh.y*0.5)*disp);' +
-  ' vec4 g = texture2D(u_grab, s / u_wh); float al = u_alpha * inside;' +
+  ' vec4 g = texture2D(u_grab, s / u_wh); float al = u_alpha * mask;' +   // gate by the soft mask circle, not the quad box: the reference is RGB-only so its box-wide composite is a no-op, but our canvas has alpha and a box-wide composite leaves a visible rectangle
   ' gl_FragColor = vec4(g.rgb*al, g.a*al); }';   // premultiplied lerp by (g.a*al): transparent grab leaves the canvas untouched (DOM backdrop can't warp)
 
 let prog = null, loc = null, vbuf = null, ibuf = null, verts = null, idx = null, nv = 0, ni = 0;
