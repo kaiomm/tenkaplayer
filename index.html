@@ -1788,11 +1788,15 @@ function rollCamera(deg100, mode, ease, ms) {
   if (mode === 0 || !ms || seeking) { player.roll = to; return; }
   const token = rollToken, t0 = performance.now();
   const easeInOut = camEase(ease);
-  if (mode === 3) {   // ping-pong roll until the next roll op cancels it (Dumper: mode 3 = endless back-and-forth, ms is one way)
+  // The game rolls the SHORT way, not the raw number: a target like 200 means -160, a -130 -> 170 step turns 60, not
+  // 300 (verified against 10028's opening video - she never flips through upside-down - and Dumper's corpus, where
+  // long turns are split into <180 pieces to force the direction). d = shortest signed delta; land on exact `to`.
+  const d = ((to - from + 540) % 360 + 360) % 360 - 180;
+  if (mode === 3) {   // ping-pong roll until the next roll op cancels it (Dumper: mode 3 = endless back-and-forth, ms is one way); far end = from + d
     const tick = now => {
       if (token !== rollToken || !player) return;
       const c = (now - t0) % (2 * ms), p = c < ms ? c / ms : (2 * ms - c) / ms;
-      player.roll = from + (to - from) * easeInOut(p);
+      player.roll = from + d * easeInOut(p);
       requestAnimationFrame(tick);
     };
     requestAnimationFrame(tick);
@@ -1801,7 +1805,7 @@ function rollCamera(deg100, mode, ease, ms) {
   const tick = now => {
     if (token !== rollToken || !player) return;
     const t = Math.min(1, (now - t0) / ms);
-    player.roll = from + (to - from) * easeInOut(t);
+    player.roll = t >= 1 ? to : from + d * easeInOut(t);   // land on the exact target (same orientation as from + d)
     if (t < 1) requestAnimationFrame(tick);
   };
   requestAnimationFrame(tick);
