@@ -1510,7 +1510,8 @@ function actorMove(slot, x, y, scale, ms, ease_, delay_, blockFull) {
   if (cur.cg) return Promise.resolve();
   const ease = (stop, ms, step) => new Promise(res => {   // run an eased tween, calling step(e) each frame; resolve at the end
     const t1 = performance.now();
-    const tick = now => { const t = Math.min(1, (now - t1) / ms), e = t < .5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2;
+    const curve = camEase(ease_);   // op17 carries the same ease enum as op26/op22 (10029's are ease 4 = InOutSine)
+    const tick = now => { const t = Math.min(1, (now - t1) / ms), e = curve(t);
       if (stop()) return res(); step(e); if (t < 1) requestAnimationFrame(tick); else res(); };
     requestAnimationFrame(tick);
   });
@@ -1770,6 +1771,15 @@ function fadeScreen(type, color, msIn, msOut) {
   requestAnimationFrame(tick);
 }
 
+// Easing for op26/op22 by their `ease` field (Dumper's enum, 1-indexed DOTween: 4 = InOutSine, 7 = InOutQuad,
+// 10 = InOutCubic). 10029's camera moves are almost all ease 4 (InOutSine). Unknown values fall back to InOutQuad.
+// ease 0 only shows up with mode 0 (instant jump), which skips tweening, so it never reaches here.
+const EASE_FNS = {
+  4: t => -(Math.cos(Math.PI * t) - 1) / 2,                      // InOutSine
+  7: t => t < .5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2,        // InOutQuad
+  10: t => t < .5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2,   // InOutCubic
+};
+const camEase = e => EASE_FNS[e] || EASE_FNS[7];
 // Camera roll: degrees x 100, tweened over ms (mode 0 or no ms = jump). The renderer reads player.roll.
 let rollToken = 0;
 function rollCamera(deg100, mode, ease, ms) {
@@ -1777,7 +1787,7 @@ function rollCamera(deg100, mode, ease, ms) {
   rollToken++;
   if (mode === 0 || !ms || seeking) { player.roll = to; return; }
   const token = rollToken, t0 = performance.now();
-  const easeInOut = t => t < .5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2;
+  const easeInOut = camEase(ease);
   if (mode === 3) {   // ping-pong roll until the next roll op cancels it (Dumper: mode 3 = endless back-and-forth, ms is one way)
     const tick = now => {
       if (token !== rollToken || !player) return;
@@ -1954,7 +1964,7 @@ function moveCamera(x, y, z, mode, ease, ms) {
   camToken++;
   if (!from || mode === 0 || !ms || seeking) { player.fitBox = to; return; }
   const token = camToken, t0 = performance.now(), a = { ...from };
-  const easeInOut = t => t < .5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2;
+  const easeInOut = camEase(ease);
   const at = e => ({ x: a.x + (to.x - a.x) * e, y: a.y + (to.y - a.y) * e, width: a.width + (to.width - a.width) * e, height: a.height + (to.height - a.height) * e });
   if (mode === 3) {   // ping-pong: ease out to the target over ms, back over ms, repeating until the next camera op cancels it (Dumper: mode 3 = endless back-and-forth, ms is one way)
     const tick = now => {
