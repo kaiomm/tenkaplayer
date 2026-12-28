@@ -301,8 +301,14 @@ function scenesNow() {
   const all = cgs[cur.id] || [], mine = all.filter(s => isNutaku(s.id) === isNutaku(cur.stage));
   return mine.length ? mine : all;
 }
+// Every CG scene by id, tagged with the character whose bundle owns it (scenes live in cg/scenes/<owner>/). A few
+// discipline rooms borrow another character's scene (e.g. 10088 "I Got Here First!" shows 10089's CG), so a room's
+// scene is looked up by id across ALL characters, not just the current one. Ids are unique across the index.
+let sceneIndex = {};
+function indexScenes() { sceneIndex = {}; for (const owner in cgs) for (const s of cgs[owner] || []) { s.owner = owner; sceneIndex[s.id] = s; } }
+function findScene(id) { const want = String(id); return (isNutaku(cur.stage) && sceneIndex[want + '_nutaku']) || sceneIndex[want] || null; }
 function sceneModel(s) {
-  const dir = `${CGS}scenes/${cur.id}/`, base = dir + s.id, ver = version(s.v);
+  const dir = `${CGS}scenes/${s.owner || cur.id}/`, base = dir + s.id, ver = version(s.v);   // the scene's OWNER folder (a borrowed scene is in another character's)
   const quad = (file, [width, height, x = 0, y = 0, degrees = 0], front) => ({ url: dir + file + ver, x, y, width, height, degrees, front });
   const quads = (s.layers || []).map(([file, ...box]) => quad(file, box, box[5]));
   if (s.bg) quads.splice(quads.filter(q => !q.front).length, 0, quad(s.id + '_bg.webp', s.bg));   // over the ones behind it
@@ -1073,7 +1079,7 @@ function renderStages() {
 }
 
 fetch(ASSETS + 'models/interactive.json').then(r => r.ok ? r.json() : null).then(d => { if (d) { touch = d; $('voiceLangRow').hidden = !d.zh; if (cur.id) { renderLines(); preloadVoices(); } } }).catch(() => {});
-fetch(CGS + 'scenes/index.json').then(r => r.ok ? r.json() : {}).then(d => { cgs = d; if (cur.id && player) renderRail(); }).catch(() => {});
+fetch(CGS + 'scenes/index.json').then(r => r.ok ? r.json() : {}).then(d => { cgs = d; indexScenes(); if (cur.id && player) renderRail(); }).catch(() => {});
 fetch(CGS + 'stories/index.json').then(r => r.ok ? r.json() : []).then(d => { storyCids = d; if (cur.id && player) renderRail(); }).catch(() => {});
 fetch(CGS + 'effects/index.json').then(r => r.ok ? r.json() : null).then(d => { if (d && d.languages) fxLangs = d.languages; }).catch(() => {});   // which effect ids have localized word variants (61001-10: ct/en/jp/kr)
 fetch(ASSETS + 'models/index.json').then(r => r.json()).then(data => {
@@ -2164,8 +2170,7 @@ function showDbg() {
 }
 
 async function loadScene(id) {
-  const want = String(id), all = cgs[cur.id] || [];   // on Nutaku, prefer the <scene>_nutaku version (op16 carries only the plain number)
-  const s = (isNutaku(cur.stage) && all.find(x => x.id === want + '_nutaku')) || scenesNow().find(x => x.id === want) || all.find(x => x.id === want);
+  const s = findScene(id);   // by id across all characters (a room can borrow another character's scene); on Nutaku prefer the _nutaku one
   if (!s || cur.cg === s) return;   // no such scene, or already loaded
   await showScene(s);
   if (!story) return;
@@ -2202,7 +2207,7 @@ async function sceneStep([scene, transition, color, camX, camY, camZ, roll, visi
   stopTremble();   // a type-4 tremble clears on the transition to the next scene (confirmed in-game)
   fxStopAll();   // a scene change / end stops ALL effects (op54 slots + op55 loops) and clears live particles, as in the game
   camToken++; rollToken++;   // cancel any running mode-3 ping-pong camera / roll loop from the scene we are leaving
-  const show = scene !== 0 && visible !== 0;
+  const show = scene !== 0 && scene !== 98 && visible !== 0;   // scene 98 has no CG: it clears the scene (its paired op9 98 makes the backdrop black)
   const selfFade = transition !== 0;
   const col = (color >>> 0) & 0xffffff, hex = col >= 0x202020 ? col.toString(16).padStart(6, '0') : '000000';   // tiny values are typos -> black
   if (selfFade && !seeking) await sceneFade(hex, 1, SCENE_FADE_MS);   // cover to the fade colour (a showing line darkens under it)
@@ -2260,9 +2265,10 @@ function exitStory() {
 async function startStory(roomIndex, noAuto) {
   const data = await storyData(cur.id);
   if (!data || !data.rooms[roomIndex]) return;
-  const room = data.rooms[roomIndex], scns = cgs[cur.id] || [];
-  const scene = (isNutaku(cur.stage) && scns.find(s => s.id === room.scene + '_nutaku')) || scenesNow().find(s => s.id === room.scene) || scns.find(s => s.id === room.scene);
-  if (!scene) return;
+  const room = data.rooms[roomIndex];
+  const noScene = room.scene == null || room.scene === 'None';   // a few rooms (10176 "For the Alliance") have no CG scene: they play the model on a backdrop, no op16
+  const scene = noScene ? null : findScene(room.scene);   // by id across all characters (borrowed scenes); null for a no-scene room
+  if (!noScene && !scene) return;   // a real scene we can't find (missing asset) -> don't open a broken room
   camToken++; fadeToken++; rollToken++;
   shakeToken++; viewShakeToken++; blindToken++; clearBlinds(); stopTremble(); $('stage').style.transform = '';   // a clean slate (also on a debug-rewind rebuild)
   if (player) player.extras.length = 0;   // a fresh room has no VN extras yet; without this a rewind rebuild piles new extras onto the old ones
@@ -2285,13 +2291,13 @@ async function startStory(roomIndex, noAuto) {
   if (hasActor) {                        // VN intro: the character's own model, hidden until op2 fades her in
     await showActor();
     if (!story || story.token !== token) return;
-  } else {
+  } else if (scene) {
     await showScene(scene);              // load the scene, kept hidden until op16 shows it
     if (!story || story.token !== token) return;
     story.scene = scene;
     initLayers();
     hideScene();
-  }
+  }                                      // a no-scene, no-actor room just shows its backdrop
   if (noAuto) { story.debug = true; showDbg(); } else advance();
 }
 
