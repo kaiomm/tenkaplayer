@@ -1211,19 +1211,19 @@ const STORY_OPS = {
   17: a => actorMove(...a),                                        // VN sprite: move / scale the actor; blocks so chained moves run in sequence
   18: ([slot, play, then]) => actorAction(slot, play, then),       // VN sprite: play action anim (1 = hit, N>=11 = Act_N) then settle into `then`
   19: ([slot, n]) => actorSkin(slot, n),                           // VN sprite: set the actor's skin to Lv<n> (she returns from a CG in a new outfit state) (Dumper)
-  // FLAG(op13 amplitude) - Dumper's read of the 644 scripts: type 1 (nod) / type 2 (head shake) are FIXED gestures,
-  // `c` is not a strength, so their constant amplitude is correct (type 1 confirmed vs the game by the user). BUT
-  // type 3 (jolt) and type 4 (tremble) DO use `c` as strength and we currently IGNORE it (c=0 on type 3 = a DEFAULT
-  // strength, not off). Also unresolved: type 3 carries a slot and may shake only THAT actor, not the whole stage
-  // (op12 sub 9 is the whole-screen shake); in 10029 one actor makes them look alike - check if the backdrop moves.
-  // Calibrate later with: 10673 s17[400,300]/s20[200,200] (cleanest), 12122 s3/s28/s37, 10243 s3[200]/s12[400],
-  // 10073 type4 s5[1000]/s33[5000]. Scale guess = op12 sub 9's (c*0.05 px). See actorShake / screenShake.
+  // op13 amplitude - type 1 (nod) / type 2 (head shake) are FIXED gestures: `c` is 0 in ~97% of their uses (corpus),
+  // so their constant amplitude (A=120) is correct; type 1 confirmed vs the game by the user.
+  // type 3 (jolt) DOES use `c` as strength - it spans 0-1500 independent of ms across 109 uses. We now wire it as
+  // screenShake(c>0 ? c*0.05 : 9, ms), reusing op12 sub 9's scale (c=0 = a DEFAULT jolt, not off). This is a GUESS
+  // pending Dumper (op13-amplitude-question.md): the exact c->px multiplier, whether type 3 shares op12 sub 9's
+  // handler, and whether type 4's c (1000/2000/5000) sets tremble strength (left fixed ~55 for now - only 8 uses).
+  // Verify later with: 10673 s17[400,300]/s20[200,200] (cleanest), 12122 s3/s28/s37, 10243 s3[200]/s12[400].
   // The 5th arg (trailing) is a PAUSE: after firing the shake the script blocks `trail` ms before the next step
   // (Dumper's corpus + the user's 10029 room-2 video: nod then a beat, then the sfx/exit). IMPLEMENTED below as
   // sleep(trail) (0 = none, skipped while seeking); the shake animation plays on its own meanwhile.
   13: ([slot, type, c, ms, trail]) => {   // shake: 1 = actor vertical, 2 = actor horizontal, 3 = whole stage, 4 = continuous tremble (c>0 start, c=0 stop)
     if (type === 1) actorShake(slot, 'y', ms); else if (type === 2) actorShake(slot, 'x', ms);
-    else if (type === 3) screenShake(9, ms); else if (type === 4) actorTremble(slot, c > 0);
+    else if (type === 3) screenShake(c > 0 ? Math.min(28, c * .05) : 9, ms); else if (type === 4) actorTremble(slot, c > 0);
     const pause = Math.max(0, trail || 0);   // trailing arg: the script blocks `trail` ms before the next step (Dumper) - the shake plays on its own meanwhile
     return pause && !seeking ? sleep(pause) : undefined;
   },
@@ -1371,7 +1371,7 @@ async function ensureExtra(slot) {
     const [, , sx] = poseOf(cid, '0');
     a.flip = sx < 0; a.x = 0; a.y = 0; a.scale = EXTRA_SCALE; a.alpha = 0; a.visible = true;
     r.extra = a; player.extras.push(a);
-    if (r.face != null) applyActorFace(a, r.face);   // op3 arrived before the actor finished loading
+    applyActorFaceOrDefault(a, r);   // apply the remembered face, or a neutral default so the setup pose's stacked Emo layers don't all show before op3
     return a;
   })();
   r.loading = build;
@@ -1475,6 +1475,10 @@ function applyActorFace(a, n) {
     if (pick) a.animationState.setAnimationWith(gi + 1, faceOver(body, pick, data), true);
   });
 }
+// Apply the remembered expression, or a neutral default (Emo_00) when none is set yet. A sheet model's setup pose
+// stacks every Emo layer at once, so an extra must always have exactly one face applied - otherwise it wears all of
+// them until the first op3 (e.g. 10030 room 2: slot 11 appears and speaks 3 lines before its op3).
+function applyActorFaceOrDefault(a, r) { if (a) applyActorFace(a, r && r.face != null ? r.face : 0); }
 // op19 [slot, n]: set the VN actor's skin to Lv<n> (Lv1/Lv2/Lv3). The game uses it when she returns from a CG in a
 // changed outfit state. Reset the slots and reapply the current expression (and, for an extra, its remembered face).
 function actorSkin(slot, n) {
@@ -1494,7 +1498,7 @@ function actorSkin(slot, n) {
   if (a && a.skeleton.data.skins.some(k => k.name === name)) {
     a.skeleton.setSkinByName(name); a.skeleton.setSlotsToSetupPose();
     a._fg = faceGroups(a.skeleton.data, a.skeleton.skin);
-    if (r.face != null) applyActorFace(a, r.face);
+    applyActorFaceOrDefault(a, r);   // the skin reset restacks the setup-pose Emo layers; reapply the face (default if none)
   }
 }
 // op17 [slot, x, y, scale%, ms, ease, delay]: slot 10 moves the camera; an extra moves/scales in world space, tweened
@@ -1558,7 +1562,7 @@ function actorAction(slot, play, then) {
     if (seeking || play === 0) a.animationState.setAnimationWith(0, settle, true);   // no transient: just hold the settle anim
     else { a.animationState.setAnimationWith(0, act, false); a.animationState.addAnimationWith(0, settle, true, 0); }
     const rr = story.actors[slot];
-    if (rr && rr.face != null) applyActorFace(a, rr.face);   // keep the expression on top of the new body anim
+    applyActorFaceOrDefault(a, rr);   // keep the expression on top of the new body anim (default if none set yet)
   };
   const r = story.actors[slot], a = r && r.extra;
   if (a) go(a); else ensureExtra(slot).then(go);
