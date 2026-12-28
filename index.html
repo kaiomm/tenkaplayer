@@ -998,6 +998,8 @@ function showPrefab(s) {
 
 const baseOf = s => s.replace(/_nutaku$/, '');
 const isNutaku = s => /_nutaku$/.test(s);
+// The story's VN sprites use the base (stage 0) model; on a Nutaku stage, use its Nutaku variant when the character has one.
+const vnStage = cid => (isNutaku(cur.stage) && index[cid] && (index[cid].stages || []).includes('0_nutaku')) ? '0_nutaku' : '0';
 
 // Hanger N = prefab N-1 (on the same platform as now); the camisole cycles the skins (Lv1, Lv2, Lv3; a
 // scene's faces), and the photos cycle the CG scenes. A hanger goes back from a scene.
@@ -1320,7 +1322,7 @@ function fxStopAll() {
 // model, framed by the camera. Slots 11+ are extra actors (player.makeActor) posed in world space over it.
 // op2 shows/hides, op3 faces, op17 moves/scales; story.actors[slot] holds each record.
 async function showActor() {
-  const p = player, cid0 = (story.cast && story.cast[0]) || cur.id, m = modelFor(cid0, '0');
+  const p = player, cid0 = (story.cast && story.cast[0]) || cur.id, m = modelFor(cid0, vnStage(cid0));
   cur.cg = null;
   cur.storyModel = true;   // the character's own model is now a VN actor (not the outfit viewer); rebuild on return
   if (!m) return;
@@ -1349,7 +1351,8 @@ const slotGameX = b => SLOT_X[b] != null ? SLOT_X[b] : 0;   // unknown/junk b ->
 const slotX = b => slotGameX(b) * EXTRA_XY;                 // in world units
 const ENTER_MS = 900;   // op2 type 3/4 entrance slide duration; the script waits for it before the next step
 function actorFrame(cid) {
-  const [px, py, sx, sy] = poseOf(cid || cur.id, '0'), ax = Math.abs(sx) || 1, syy = sy || 1;
+  const c = cid || cur.id;
+  const [px, py, sx, sy] = poseOf(c, vnStage(c)), ax = Math.abs(sx) || 1, syy = sy || 1;
   const h = VN_FRAME.height, w = h * GAME_FRAME.aspect;
   player.fitBox = { x: (-w / 2 - px) / ax, y: (VN_FRAME.cy - h / 2 - py) / syy, width: w / ax, height: h / syy };
   player.skeleton.scaleX = sx < 0 ? -1 : 1;
@@ -1359,7 +1362,7 @@ async function ensureExtra(slot) {
   const r = story.actors[slot] || (story.actors[slot] = {});
   if (r.extra) return r.extra;
   if (r.loading) return r.loading;          // a build is already in flight (e.g. op3 started it): await the same one
-  const cid = story.cast && story.cast[slot - 10], m = cid && modelFor(cid, '0');
+  const cid = story.cast && story.cast[slot - 10], m = cid && modelFor(cid, vnStage(cid));
   if (!m) return null;                      // the cast member has no model (speak-only)
   const build = (async () => {
     const a = await player.makeActor(m);
@@ -1370,7 +1373,7 @@ async function ensureExtra(slot) {
     a.skeleton.setSkinByName(skin); a.skeleton.setSlotsToSetupPose();
     const anim = data.findAnimation('AVG_Idle') || data.findAnimation('Idle') || data.animations[0];
     if (anim) a.animationState.setAnimationWith(0, anim, true);
-    const [px, py, sx, sy] = poseOf(cid, '0');
+    const [px, py, sx, sy] = poseOf(cid, vnStage(cid));
     a.flip = sx < 0; a.poseScale = Math.abs(sy) || 1;   // the character's own prefab scale (the main model's framing bakes this in; an extra must apply its own, else a differently-scaled model is too big/small)
     a.poseX = px || 0; a.poseY = py || 0;                // and its prefab x/y offset, so it sits where the game places it (vertical framing)
     a.x = 0; a.y = 0; a.scale = EXTRA_SCALE; a.alpha = 0; a.visible = true;
