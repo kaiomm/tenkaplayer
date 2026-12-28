@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>TenkaPlayer</title>
-<script src="tkspine.js?v=19"></script>
+<script src="tkspine.js?v=20"></script>
 <script src="tkfx.js?v=5"></script>
 <style>
   :root { --bg: #1b1d22; --panel: #24272e; --text: #e6e6e6; --muted: #9aa0aa; --accent: #e8a33d; }
@@ -1370,8 +1370,9 @@ async function ensureExtra(slot) {
     a.skeleton.setSkinByName(skin); a.skeleton.setSlotsToSetupPose();
     const anim = data.findAnimation('AVG_Idle') || data.findAnimation('Idle') || data.animations[0];
     if (anim) a.animationState.setAnimationWith(0, anim, true);
-    const [, , sx] = poseOf(cid, '0');
-    a.flip = sx < 0; a.x = 0; a.y = 0; a.scale = EXTRA_SCALE; a.alpha = 0; a.visible = true;
+    const [, , sx, sy] = poseOf(cid, '0');
+    a.flip = sx < 0; a.poseScale = Math.abs(sy) || 1;   // the character's own prefab scale (the main model's framing bakes this in; an extra must apply its own, else a differently-scaled model is too big/small)
+    a.x = 0; a.y = 0; a.scale = EXTRA_SCALE; a.alpha = 0; a.visible = true;
     r.extra = a; player.extras.push(a);
     applyActorFaceOrDefault(a, r);   // apply the remembered face, or a neutral default so the setup pose's stacked Emo layers don't all show before op3
     return a;

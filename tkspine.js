@@ -2902,7 +2902,8 @@ class Player {
         a.animationState.apply(a.skeleton);
         if (this.afterExtra) this.afterExtra(a);   // the page may set the actor's face/layers after the animation
         a.skeleton.x = a.x; a.skeleton.y = a.y;
-        a.skeleton.scaleX = a.scale * (a.flip ? -1 : 1); a.skeleton.scaleY = a.scale;
+        const ps = a.poseScale == null ? 1 : a.poseScale;   // the character's own prefab scale (set by the page); keeps a differently-scaled extra at the right size
+        a.skeleton.scaleX = a.scale * ps * (a.flip ? -1 : 1); a.skeleton.scaleY = a.scale * ps;
         a.skeleton.color.a = a.alpha == null ? 1 : a.alpha;
         a.skeleton.updateWorldTransform();
         r.draw(a.skeleton);
