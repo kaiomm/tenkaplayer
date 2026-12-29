@@ -1206,12 +1206,12 @@ const storyData = cid => (storyCache[cid] ||= fetch(CGS + 'stories/' + cid + '.j
 
 // The steps the player acts on.
 const STORY_OPS = {
-  9: ([bg, trans, color]) => trans === 2 ? blindsTransition(bg, color) : showBg(bg, color, true),   // background: type 2 = vertical blinds, else crossfade
-  // op12 [sub, strength, ms, msOut]: 9 = whole-screen shake, strong and short (duration = ms); 4 = whole-screen
+  9: ([bg, trans, color]) => trans === 2 ? blindsTransition(bg, color) : trans === 1 ? bgFadeBlack(bg, color) : showBg(bg, color, false),   // background: 2 = vertical blinds, 1 = full-screen fade through black, else (0) a plain cut (Dumper; op12 11/12 usually hide it)
+  // op12 [sub, colour, ms, extra]: 9 = whole-screen shake, strong and short (duration = ms); 4 = whole-screen
   // shake, gentler and ~2x longer (lower amplitude, lasts past ms) - the writers use it as the softer shake.
-  // 8/10 = fade / flash (fadeScreen). The 4th arg (msOut) is the fade-out time for 8/10; for shakes it is ignored -
-  // verified in 10076 (Lulu) room 0 where a shake with msOut=5500 still settles in ~ms with no tail and no pause,
-  // the value just copied from an adjacent flash. Amplitude scale (c*0.05 / c*0.03 px) is a calibrated guess, tunable.
+  // 8/10/11/12 = whole-screen colour cover (fadeScreen). For a shake the 4th arg is ignored - verified in 10076
+  // (Lulu) room 0 where a shake with extra=5500 still settles in ~ms with no tail and no pause, the value just
+  // copied from an adjacent flash. Shake amplitude scale (c*0.05 / c*0.03 px) is a calibrated guess, tunable.
   12: a => {
     const sub = a[0], strength = a[1] || 0, ms = a[2];
     if (sub === 9) return screenShake(Math.min(28, strength * .05), ms);               // strong, short
@@ -1447,18 +1447,20 @@ let fadeTokenMain = 0;
 function fadeMain(to) {   // fade the main model via its own skeleton alpha
   const sk = player.skeleton; if (!sk) return;
   if (seeking) { sk.color.a = to; return; }   // instant during a debug rewind-replay
-  fadeTokenMain++; const token = fadeTokenMain, t0 = performance.now(), from = sk.color.a, ms = 400;
+  fadeTokenMain++; const token = fadeTokenMain, t0 = performance.now(), from = sk.color.a;
+  const show = to > 0, ms = show ? 220 : 400;   // op2 show: 220ms OutQuad (Dumper measured on 10164 r2 step 9); hide: 400ms linear (unmeasured, left as-is)
   const tick = now => { if (token !== fadeTokenMain || player.skeleton !== sk) return;   // stop if the model was swapped (e.g. the CG scene loaded) - never fade the new one
-    const t = Math.min(1, (now - t0) / ms); sk.color.a = from + (to - from) * t;
+    const t = Math.min(1, (now - t0) / ms), e = show ? 1 - (1 - t) * (1 - t) : t; sk.color.a = from + (to - from) * e;
     if (t < 1) requestAnimationFrame(tick); };
   requestAnimationFrame(tick);
 }
 function tweenAlpha(a, to) {   // fade an extra actor
   if (seeking) { a.alpha = to; a.visible = to > 0; return; }   // instant during a debug rewind-replay
-  a._at = (a._at || 0) + 1; const token = a._at, t0 = performance.now(), from = a.alpha == null ? 0 : a.alpha, ms = 400;
+  a._at = (a._at || 0) + 1; const token = a._at, t0 = performance.now(), from = a.alpha == null ? 0 : a.alpha;
+  const show = to > 0, ms = show ? 220 : 400;   // op2 show: 220ms OutQuad (Dumper); hide: 400ms linear (unmeasured)
   a.visible = true;
   const tick = now => { if (token !== a._at) return;
-    const t = Math.min(1, (now - t0) / ms); a.alpha = from + (to - from) * t;
+    const t = Math.min(1, (now - t0) / ms), e = show ? 1 - (1 - t) * (1 - t) : t; a.alpha = from + (to - from) * e;
     if (t < 1) requestAnimationFrame(tick); else if (to === 0) a.visible = false; };
   requestAnimationFrame(tick);
 }
@@ -1625,6 +1627,16 @@ function showBg(bg, color, fade) {
     top.style.transition = 'none'; top.style.opacity = '1'; bot.style.opacity = '0';
   }
 }
+// op9 mode 1: a full-screen linear fade THROUGH BLACK. The #storyfade cover (z 4) dims backdrop, character, name,
+// text and buttons alike (Dumper measured ~1.0s down / ~1.0s up on 10025, no hold). The script awaits only the way
+// down: the old line stays up until black, then the next steps (new line, actor-in) run while the picture brightens.
+async function bgFadeBlack(bg, color) {
+  if (seeking) { showBg(bg, color, false); return; }   // instant during a debug rewind-replay
+  await sceneFade('000000', 1, SCENE_FADE_MS);   // cover the whole screen to black (the old line darkens under it)
+  if (!story) return;
+  showBg(bg, color, false);                      // swap the backdrop instantly, hidden behind the black cover
+  sceneFade('000000', 0, SCENE_FADE_MS);         // brighten back - NOT awaited, so the next steps run as it lifts
+}
 function revealScene() { const el = $('player'); el.style.transition = 'none'; el.style.filter = 'none'; el.style.opacity = '1'; }   // show the scene (over the backdrop)
 function hideScene() { const el = $('player'); el.style.transition = 'none'; el.style.filter = 'none'; el.style.opacity = '0'; }     // hide the scene, leaving the backdrop
 
@@ -1772,32 +1784,62 @@ function stopTremble() {   // kill any running tremble (main or extra) and settl
   if (view._trRest) { view.x = view._trRest.x; view.y = view._trRest.y; view._trRest = null; }
 }
 
-// Screen fade / flash: cover the scene in a colour over msIn, then clear it over msOut (0 = hold).
-// Only types 8 (flash) and 10 (fade) are full-screen colour overlays; the others (9, 11, 12, ...) hold
-// non-colour effects we don't render, so skip them rather than leave the screen stuck.
+// op12 whole-screen cover (picture, name, text, buttons, menu icon alike). Colour is red-first (low byte = R; so
+// 12 -> very dark red, 0 -> black). Types measured by Dumper on 10127 / 10164:
+//   10 [colour, ms, hold]: cover in over ms, hold fully covered, clear over ms. Fire-and-forget (the script runs on).
+//   11 [colour, ms, ?]:    cover in over ms and STAY covered. The script WAITS until it is fully covered.
+//   12 [colour, ms, ?]:    start fully covered, clear over ms. Fire-and-forget.
+//    8 (flash) [colour, in, out]: left as it was (in over ms, out over the 3rd value) - not re-measured.
+// Others (9/4 shakes are handled before this; the rest are unmeasured) are skipped so the screen never sticks.
+// A type-11 cover is a lasting state: startStory clears #storyfade to 0 on every (re)build, and a debug rewind
+// replays the ops instantly (seeking) so 11 -> covered / 12 -> clear restores it.
 let fadeToken = 0;
-function fadeScreen(type, color, msIn, msOut) {
-  if (type !== 8 && type !== 10) return;
+function fadeCoverTween(from, to, ms, token) {   // linear #storyfade opacity tween; drops out if a newer op12 supersedes it
+  const f = $('storyfade');
+  if (!ms) { f.style.opacity = String(to); return Promise.resolve(); }
+  const t0 = performance.now(); f.style.opacity = String(from);
+  return new Promise(res => {
+    const tick = now => {
+      if (token !== fadeToken) return res();
+      const t = Math.min(1, (now - t0) / ms);
+      f.style.opacity = String(from + (to - from) * t);
+      if (t < 1) requestAnimationFrame(tick); else res();
+    };
+    requestAnimationFrame(tick);
+  });
+}
+function fadeScreen(type, color, ms, extra) {
+  if (type !== 8 && type !== 10 && type !== 11 && type !== 12) return;   // unmeasured types: skip, never leave the screen stuck
   const f = $('storyfade'), token = ++fadeToken;
   const c = color >>> 0;   // the game packs the colour red-first (low byte = R), so 255 is red, not blue
   f.style.background = `rgb(${c & 255}, ${(c >> 8) & 255}, ${(c >> 16) & 255})`;
   f.style.transition = 'none';
-  // Each op12 is a self-contained pulse: fade the cover in over msIn, then back out over msOut, starting from the
-  // SCENE (opacity 0), not from wherever a previous flash left it. The game resets at each op12 - back-to-back
-  // flashes read as distinct pulses (a sharp return to the scene between them), not one sustained wash (measured
-  // in-game: a ~500ms rise then a one-frame drop as the next flash resets).
+  const inMs = Math.max(0, ms || 0);
+  if (type === 11) {   // cover in, then leave it standing; the caller (advance / runStep) awaits this
+    const dropLine = () => { $('dialog').hidden = true; };   // the game drops the name+text under a type-11 cover and they don't return until the next op1 line (showLine un-hides)
+    if (seeking) { f.style.opacity = '1'; dropLine(); return; }   // rewind-replay: restore the standing cover AND the hidden line
+    return fadeCoverTween(0, 1, inMs, token).then(() => { if (token === fadeToken) dropLine(); });   // hide the old line once fully covered (not if a newer op12 superseded it)
+  }
+  if (type === 12) {   // start fully covered, clear over ms (the picture under it may have cut while hidden)
+    if (seeking) { f.style.opacity = '0'; return; }
+    fadeCoverTween(1, 0, inMs, token);   // fire-and-forget
+    return;
+  }
+  // type 10 (pulse with a hold) and type 8 (flash): cover in, [hold], clear - never left covered
   if (seeking) { f.style.opacity = '0'; return; }
-  const inMs = Math.max(0, msIn || 0), outMs = Math.max(0, msOut || 0);
+  const hold = type === 10 ? Math.max(0, extra || 0) : 0;
+  const outMs = type === 10 ? inMs : Math.max(0, extra || 0);   // 10 clears over the same ms; 8 keeps its old out = 3rd value
   if (!inMs && !outMs) { f.style.opacity = '0'; return; }
   const t0 = performance.now();
   f.style.opacity = inMs ? '0' : '1';
   const tick = now => {
-    if (token !== fadeToken) return;   // a newer op12 took over: it has already reset the cover
+    if (token !== fadeToken) return;   // a newer op12 took over
     const dt = now - t0;
     let o;
-    if (dt < inMs) o = dt / inMs;                       // fade in
-    else if (dt < inMs + outMs) o = 1 - (dt - inMs) / outMs;   // fade out
-    else { f.style.opacity = '0'; return; }             // done: never leave the screen covered
+    if (dt < inMs) o = dt / inMs;                                   // cover in
+    else if (dt < inMs + hold) o = 1;                              // hold fully covered
+    else if (dt < inMs + hold + outMs) o = 1 - (dt - inMs - hold) / outMs;   // clear
+    else { f.style.opacity = '0'; return; }                        // done: never leave covered
     f.style.opacity = String(o);
     requestAnimationFrame(tick);
   };
@@ -2083,16 +2125,20 @@ function whoColor(speaker, nameId) {
   }
   return NAME_WHITE;
 }
-// 0 narration, 1 the protagonist ("Caesar"), >=10 the cast member in that slot (slot 10 = cast[0], 11 = cast[1], ...).
+// Speaker (Dumper): a name id (s[5]) overrides the name whatever the speaker is; else 0 = narration (no name),
+// 1 = the protagonist (Caesar), 3 = an unknown/unseen speaker ("???"), 4 = a name-less line (like narration),
+// >=10 = the cast member in that slot (slot 10 = cast[0], 11 = cast[1], ...). 2 and 5-9 never occur. Never fall back
+// to the room's own character for 3 or 4.
 const storyWho = (speaker, nameId) => {
   const names = story && story.data && story.data.names;
-  if (names && nameId) {   // s[5] = a CharacterStr name id that overrides the speaker's name; 1 = protagonist, an id with no entry = blank (narration)
+  if (names && nameId) {   // a name-id override wins for any speaker; 1 = protagonist, an id with no entry = blank
     if (nameId === 1) return 'Caesar';
     const n = names[nameId];
     return n ? stripTags(n[lang] || n.en || '') : '';
   }
-  if (speaker === 0) return '';
+  if (speaker === 0 || speaker === 4) return '';   // narration, or a name-less line
   if (speaker === 1) return 'Caesar';
+  if (speaker === 3) return '???';                 // the character isn't revealed yet
   const cn = story && story.castName && story.castName[speaker - 10];
   if (cn && (cn[lang] || cn.en)) return stripTags(cn[lang] || cn.en);   // names can carry <color>/<size> tags (the game renders them); draw the text plain
   return stripTags((story && story.data.char && story.data.char[lang]) || nameOf(cur.id) || cur.id);
@@ -2113,6 +2159,31 @@ function showLine() {
   d.hidden = false;
   if (!cur.cg) setActorDim(L.speaker);   // light the speaking actor, dim the rest (narration/protagonist dims all)
 }
+// op1's 2nd field is a dialogue-box presentation level (confirmed in-game): 1 = shake gently, 2 = shake hard. 10 has no
+// effect (Dumper confirmed frame-by-frame on 10078 r2 - the 1.0s "fade" seen on 10025 was op9 mode 1, not the box), and
+// every other value is normal too. Fired once when the line first shows (not on <p/> page-advances or a re-render).
+let dlgFxToken = 0;
+function lineEmphasis(level) {
+  const d = $('dialog'); if (!d || seeking) return;
+  const token = ++dlgFxToken;
+  d.style.transition = 'none'; d.style.opacity = '1'; d.style.transform = 'translateX(-50%)';   // clear any previous line's effect
+  if (level === 1) shakeDialog(5, 360, token);          // gentle
+  else if (level === 2) shakeDialog(11, 480, token);    // hard
+  // level 10 (and any other value): no effect - the box just shows normally (cleared above)
+}
+function shakeDialog(amp, ms, token) {
+  const d = $('dialog'), t0 = performance.now();
+  const tick = now => {
+    if (token !== dlgFxToken || !d) return;
+    const t = (now - t0) / ms;
+    if (t >= 1) { d.style.transform = 'translateX(-50%)'; return; }
+    const a = amp * (1 - t);   // decay to nothing
+    const dx = Math.sin(t * Math.PI * 2 * 5) * a, dy = Math.sin(t * Math.PI * 2 * 6 + 1) * a * 0.5;
+    d.style.transform = `translateX(-50%) translate(${dx}px, ${dy}px)`;
+    requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+}
 
 async function advance() {
   const s = story;
@@ -2130,6 +2201,7 @@ async function advance() {
     if (op === 1) {   // a line: show it (first <p/> part), play its voice when voiced, wait for the tap
       setLine(args[0], args[2], args[4]);
       s.waiting = true; showLine();
+      lineEmphasis(args[1]);   // op1 step[2]: dialogue-box shake (1 gentle / 2 hard); other values = no effect
       playVoice(storyVoiceId(args));   // voice: 0 none / 1 se<textid> / else se<s4>; plays for the first part only (a <p/> page break does not replay it)
       break;
     }
@@ -2175,7 +2247,7 @@ async function runStep(instant) {   // execute the step at story.at and advance 
     const hex = s.fadeInPending; s.fadeInPending = null;
     if (instant) sceneFade(hex, 0, 0); else await sceneFade(hex, 0, SCENE_FADE_MS);
   }
-  if (op === 1) { setLine(args[0], args[2], args[4]); showLine(); if (!instant) playVoice(storyVoiceId(args)); }
+  if (op === 1) { setLine(args[0], args[2], args[4]); showLine(); if (!instant) { lineEmphasis(args[1]); playVoice(storyVoiceId(args)); } }
   else if (op === -2 || op === -1) { /* gate / end: in the stepper these just stop here (no wait, no room-end) */ }
   else if (op === 15) { /* a timing wait: instant when stepping, so it never blocks the keys */ }
   else if (instant && SOUND_OPS.has(op)) { /* skip sounds during an instant replay */ }
