@@ -63,7 +63,7 @@
   #char button.on { border-color: var(--accent); color: var(--accent); }
   #msg { color: var(--muted); font-size: 12px; }
   #dialog { position: absolute; left: 50%; bottom: 74px;   /* above the menu button */ transform: translateX(-50%); width: min(92%, 640px);
-    background: rgba(20, 22, 26, .9); border: 1px solid #3a3e48; border-radius: 8px; padding: 10px 14px;
+    background: rgba(20, 22, 26, .8); border: 1px solid #3a3e48; border-radius: 8px; padding: 10px 14px;
     font-size: 15px; line-height: 1.45; pointer-events: none; }
   #arrows { position: absolute; right: 12px; bottom: 18px; display: flex; gap: 6px; z-index: 2; }
   #arrows button { font: inherit; font-size: 18px; line-height: 1; padding: 5px 13px; border-radius: 6px; border: 1px solid #3a3d48;
@@ -1349,7 +1349,7 @@ async function showActor() {
   p.userView = view; view.zoom = 1; view.x = 0; view.y = 0; p.roll = 0;   // the VN actor is upright (op22 rolls only once a scene is shown)
   playAnim(cur.anim);   // via the player's setAnimation, so it measures currentViewport (else nothing draws)
   actorFrame(cid0, slotStage(10));
-  p.skeleton.color.a = 0;   // the main actor starts hidden (its own alpha, so hiding it never blanks the extras); op2 fades it in
+  p.skeleton.color.a = (story.mainShown ? 1 : 0);   // hidden at the room's start (op2 fades it in); on a scene-return, restore the visibility op2 set while the scene covered it
   revealScene();            // the canvas stays on through the VN intro; per-skeleton alpha controls which actors show
   story.actors[10] = { main: true, cid: cid0 };
 }
@@ -1399,6 +1399,7 @@ async function ensureExtra(slot) {
 // 5 = exit right, 6 = exit left (slide off-screen, no fade); 3 = enter from the right, 4 = enter from the left
 // (slide in to slot b, no fade); 9 = on-screen effect of unknown meaning (left alone); 1 / 7 / other = show (fade in at slot b).
 function actorPose(slot, type, b) {
+  if (slot === 10 && story && type !== 9) story.mainShown = !(type === 2 || type === 8);   // remember the main actor's visibility even while a scene covers it (op2 is skipped below when cur.cg), so a scene-return can restore it
   if (cur.cg) return;
   if (slot === 10) {   // slot 10 is the camera: an exit pans the view so the actor leaves frame
     if (type === 2 || type === 8) { fadeMain(0); return; }
@@ -2047,19 +2048,44 @@ function moveCamera(x, y, z, mode, ease, ms) {
   requestAnimationFrame(tick);
 }
 
-// 0 narration, 1 the protagonist ("You"), >=10 the cast member in that slot (slot 10 = cast[0], 11 = cast[1], ...).
+// Speaker name colours. The colour comes from the room's castColor (one token per cast slot, from the savg trailer):
+// "pc" = playable character (pink), "npc" = white, "mc" = Caesar (blue), or an explicit 6-hex. The default hex for the
+// three kinds live here (Dumper's values are inferred, so they stay as words in the data and can be retuned here without
+// a re-upload). A <color=#RRGGBB> tag inside the name itself wins over the slot colour (the game renders it rich-text).
+const NAME_PINK = '#E1A8D5', NAME_BLUE = '#82CFF0', NAME_WHITE = '#FFFFFF';
+const COLOR_KIND = { pc: NAME_PINK, npc: NAME_WHITE, mc: NAME_BLUE };
+function nameColorTag(speaker, nameId) {
+  const names = story && story.data && story.data.names;
+  let raw = '';
+  if (nameId && nameId !== 1) { const n = names && names[nameId]; raw = n ? (n[lang] || n.en || '') : ''; }
+  else if (!nameId && speaker >= 10) { const cn = story && story.castName && story.castName[speaker - 10]; raw = cn ? (cn[lang] || cn.en || '') : ''; }
+  const m = /<color=#?([0-9a-fA-F]{6})>/.exec(raw);
+  return m ? '#' + m[1] : null;
+}
+function whoColor(speaker, nameId) {
+  const tag = nameColorTag(speaker, nameId);
+  if (tag) return tag;                                    // an explicit <color> tag in the name wins
+  if (speaker === 1 || nameId === 1) return NAME_BLUE;    // the protagonist (Caesar / mc)
+  if (nameId) return NAME_WHITE;                          // a name-override NPC (not a cast slot)
+  if (speaker >= 10) {                                    // a cast slot: its castColor token, default pc
+    const v = ((story && story.castColor) || [])[speaker - 10];
+    return v ? (COLOR_KIND[v] || ('#' + v)) : NAME_PINK;
+  }
+  return NAME_WHITE;
+}
+// 0 narration, 1 the protagonist ("Caesar"), >=10 the cast member in that slot (slot 10 = cast[0], 11 = cast[1], ...).
 const storyWho = (speaker, nameId) => {
   const names = story && story.data && story.data.names;
   if (names && nameId) {   // s[5] = a CharacterStr name id that overrides the speaker's name; 1 = protagonist, an id with no entry = blank (narration)
-    if (nameId === 1) return 'You';
+    if (nameId === 1) return 'Caesar';
     const n = names[nameId];
     return n ? stripTags(n[lang] || n.en || '') : '';
   }
   if (speaker === 0) return '';
-  if (speaker === 1) return 'You';
+  if (speaker === 1) return 'Caesar';
   const cn = story && story.castName && story.castName[speaker - 10];
-  if (cn && (cn[lang] || cn.en)) return cn[lang] || cn.en;
-  return (story && story.data.char && story.data.char[lang]) || nameOf(cur.id) || cur.id;
+  if (cn && (cn[lang] || cn.en)) return stripTags(cn[lang] || cn.en);   // names can carry <color>/<size> tags (the game renders them); draw the text plain
+  return stripTags((story && story.data.char && story.data.char[lang]) || nameOf(cur.id) || cur.id);
 };
 // A line's text can contain <p/> page breaks: the game shows each part on its own tap, and the voice plays only for
 // the first part. setLine splits it (for the current language) into story.cur.parts; showLine renders the current one.
@@ -2070,8 +2096,9 @@ function setLine(speaker, textid, nameId) {
   story.cur = { speaker, nameId, textid, parts: parts.length ? parts : [''], part: 0 };
 }
 function showLine() {
-  const L = story.cur, d = $('dialog');
-  d.querySelector('.who').textContent = storyWho(L.speaker, L.nameId);
+  const L = story.cur, d = $('dialog'), who = d.querySelector('.who');
+  who.textContent = storyWho(L.speaker, L.nameId);
+  who.style.color = whoColor(L.speaker, L.nameId);
   d.querySelector('.text').textContent = (L.parts && L.parts[L.part]) || '';
   d.hidden = false;
   if (!cur.cg) setActorDim(L.speaker);   // light the speaking actor, dim the rest (narration/protagonist dims all)
@@ -2287,7 +2314,7 @@ async function startStory(roomIndex, noAuto) {
   fxStopAllLoops();   // stop any op55 range loops from a previous room / debug rebuild
   if (window.TKFX) TKFX.clear();   // drop any lingering particle effects
   story = { data, scene, room: roomIndex, steps, text: data.lines, cur: null, at: 0, layers: {}, waiting: false, busy: false, token,
-            cast: room.cast || [], castName: room.castName || [], castStage: room.castStage || [], actors: {}, effects: room.effects || [], fx: {}, fxLoop: null, ended: false, gateAfter: false };   // fx: slot -> op54 effect state; fxLoop: the single active op55 range loop; gateAfter: hold for a tap after an op16 self-fade hide
+            cast: room.cast || [], castName: room.castName || [], castStage: room.castStage || [], castColor: room.castColor || [], actors: {}, effects: room.effects || [], fx: {}, fxLoop: null, ended: false, gateAfter: false, mainShown: false };   // fx: slot -> op54 effect state; fxLoop: the single active op55 range loop; gateAfter: hold for a tap after an op16 self-fade hide
   renderRail();
   $('storyfade').style.opacity = '0';
   document.body.classList.add('story-playing');   // hide the player UI, show the back button, drop the dialog
