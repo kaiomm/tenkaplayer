@@ -1346,7 +1346,7 @@ async function showActor() {
   groups = faceGroups(data);
   cur.face = {};
   cur.anim = data.findAnimation('AVG_Idle') ? 'AVG_Idle' : data.findAnimation('Idle') ? 'Idle' : data.animations[0].name;
-  p.userView = view; view.zoom = 1; view.x = 0; view.y = 0;
+  p.userView = view; view.zoom = 1; view.x = 0; view.y = 0; p.roll = 0;   // the VN actor is upright (op22 rolls only once a scene is shown)
   playAnim(cur.anim);   // via the player's setAnimation, so it measures currentViewport (else nothing draws)
   actorFrame(cid0, slotStage(10));
   p.skeleton.color.a = 0;   // the main actor starts hidden (its own alpha, so hiding it never blanks the extras); op2 fades it in
@@ -1835,6 +1835,7 @@ const camEase = e => EASE_FNS[e] || EASE_FNS[6];   // unknown / Unset (0) / misr
 // Camera roll: degrees x 100, tweened over ms (mode 0 or no ms = jump). The renderer reads player.roll.
 let rollToken = 0;
 function rollCamera(deg100, mode, ease, ms) {
+  if (!cur.cg) { rollToken++; return; }   // no CG scene shown yet: op22 rolls the scene camera, not the upright VN actor
   const to = -(deg100 || 0) / 100, from = player.roll || 0;   // the game rolls the other way
   rollToken++;
   if (mode === 0 || !ms || seeking) { player.roll = to; return; }
@@ -2020,6 +2021,7 @@ function targetBox(x, y, z) {
 }
 function moveCamera(x, y, z, mode, ease, ms) {
   if (mode === 5 || z === 0) return;   // mode 5 (and z 0) is a screen shake, not a reframe; negative z is a valid tight close-up (z/45000 + 0.23)
+  if (!cur.cg) { camToken++; return; }   // no CG scene shown yet (VN-actor intro / backdrop): op26 is a scene-layer camera (targetBox is in scene space) and must not reframe the live actor, which keeps its actorFrame
   const to = targetBox(x, y, z), from = player.fitBox;
   camToken++;
   if (!from || mode === 0 || !ms || seeking) { player.fitBox = to; return; }
