@@ -2739,6 +2739,14 @@ class Player {
     if (model.gen === this.gen && this.gl) for (const p of model.atlas.pages) if (p.texture) this.gl.deleteTexture(p.texture);
     this.models.delete(model.key);
   }
+  // Forget the kept skeletons of resumable models (the scene-resume state), keeping their loaded textures. The page
+  // calls this when a resume must not carry over - e.g. entering a room - so the next show() of a scene starts fresh.
+  clearSkeletons() {
+    for (const loading of this.models.values()) {
+      const model = loading.model;
+      if (model) { model.skeleton = null; model.animationState = null; model.viewport = null; }   // the live this.skeleton still renders; only the cache is forgotten
+    }
+  }
 
   // Show a model: load it if needed, then swap it in with a fresh skeleton and animation state. The page
   // sets an animation right after (until then nothing is drawn). Resolves true when this model is now
@@ -2753,10 +2761,24 @@ class Player {
     }
     this.shown = model;
     this.atlas = model.atlas;
-    this.skeleton = new Skeleton(model.data);
-    this.skeleton.setToSetupPose();   // no skin yet: attachments come from the default skin until the page picks one
-    this.animationState = new AnimationState(model.data, this.config.defaultMix || 0);
-    this.currentViewport = null;
+    // A resumable model (a CG scene, flagged on its descriptor) keeps its skeleton and animation state while loaded, so
+    // re-showing it (e.g. after a VN interlude) carries over everything the script built on it - layers, face/skin,
+    // animation progress - instead of starting from the setup pose. `reused` tells the page this show kept the old
+    // skeleton, so it can skip re-initialising; the page calls clearSkeletons() (at room start) to force a fresh one.
+    // Everything else (VN actors, the outfit viewer) always gets a fresh skeleton, as before.
+    this.reused = !!(m.resumable && model.skeleton);
+    if (this.reused) {
+      this.skeleton = model.skeleton;
+      this.animationState = model.animationState;
+    } else {
+      this.skeleton = new Skeleton(model.data);
+      this.skeleton.setToSetupPose();   // no skin yet: attachments come from the default skin until the page picks one
+      this.animationState = new AnimationState(model.data, this.config.defaultMix || 0);
+      if (m.resumable) { model.skeleton = this.skeleton; model.animationState = this.animationState; }   // cache for a later resume
+    }
+    // A fresh model measures its viewport on the first setAnimation; a resumed one restores the cached one so it draws
+    // right away (drawFrame needs a truthy currentViewport, but uses fitBox for the actual framing).
+    this.currentViewport = this.reused ? (model.viewport || null) : null;
     this.loaded = true;
     return true;
   }
@@ -2808,6 +2830,7 @@ class Player {
     const anim = this.skeleton.data.findAnimation(name);
     if (!anim) throw new Error('Animation not found: ' + name);
     this.currentViewport = this.measure(anim);
+    if (this.shown) this.shown.viewport = this.currentViewport;   // cache so a resumed show of this model can draw without re-measuring
     this.animationState.clearTracks();
     this.skeleton.setToSetupPose();
     return this.animationState.setAnimationWith(0, anim, loop);

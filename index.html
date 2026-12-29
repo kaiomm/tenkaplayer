@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>TenkaPlayer</title>
-<script src="tkspine.js?v=21"></script>
+<script src="tkspine.js?v=22"></script>
 <script src="tkfx.js?v=9"></script>
 <style>
   :root { --bg: #1b1d22; --panel: #24272e; --text: #e6e6e6; --muted: #9aa0aa; --accent: #e8a33d; }
@@ -312,7 +312,7 @@ function sceneModel(s) {
   const quad = (file, [width, height, x = 0, y = 0, degrees = 0], front) => ({ url: dir + file + ver, x, y, width, height, degrees, front });
   const quads = (s.layers || []).map(([file, ...box]) => quad(file, box, box[5]));
   if (s.bg) quads.splice(quads.filter(q => !q.front).length, 0, quad(s.id + '_bg.webp', s.bg));   // over the ones behind it
-  return { ...(s.json ? { jsonUrl: base + '.json' + ver } : { skelUrl: base + '.skel' + ver }), atlasUrl: base + '.atlas' + ver, pageQuery: ver, quads, place: s.pos };
+  return { ...(s.json ? { jsonUrl: base + '.json' + ver } : { skelUrl: base + '.skel' + ver }), atlasUrl: base + '.atlas' + ver, pageQuery: ver, quads, place: s.pos, resumable: true };   // keep this scene's skeleton while loaded, so a re-show after a VN interlude resumes its state
 }
 // What the game's camera sees of a scene (s.h high, around the scene's origin), moved and zoomed in where it
 // would show past the backdrop: some prefabs are placed or scaled by the game's code (11132, 11272), and some
@@ -347,7 +347,6 @@ function sceneFrame(p, s) {
 // back is instant, but only one scene is kept (a scene takes up to ~170 MB of GPU memory).
 function showScene(s) {
   const p = player;
-  p.roll = 0;   // a scene starts upright; the story's op22 rolls it
   p.extras.length = 0;   // the CG scene replaces the VN sprites
   keepSkin();
   cur.cg = s;
@@ -357,11 +356,12 @@ function showScene(s) {
   renderStages();
   return p.show(sceneModel(s)).then(shown => {
     if (!shown || p !== player || cur.cg !== s) return;
+    const resume = p.reused;   // re-showing the same still-loaded scene (after a VN interlude): its skeleton kept the script's state (layers, face, animation), so don't re-initialise it
+    if (story) story.sceneReused = resume;   // initLayers (called by loadScene after this) keeps the layers on a resume
     if (p.scene && p.scene !== s) p.drop(sceneModel(p.scene));
     p.scene = s;
     p.skeleton.color.a = 1;   // the scene is fully opaque (guard against a stray actor fade)
     zones = []; groups = [];
-    view.zoom = 1; view.x = 0; view.y = 0;
     p.zonesFitted = true;
     const data = p.skeleton.data, names = data.animations.map(a => a.name);
     const steps = names.filter(n => /^(?:Act_|Gacha)/.test(n) && !/old|bak|test|_$/i.test(n));   // the rest are tests and faces
@@ -370,9 +370,18 @@ function showScene(s) {
     renderGroups();
     renderLines();
     const faces = data.skins.map(k => k.name).filter(n => n !== 'default');
-    renderSkins(faces, faces.includes(s.skin) ? s.skin : faces[0]);
-    if (start) playAnim(start);
-    p.fitBox = sceneFrame(p, s);
+    renderSkins(faces, faces.includes(s.skin) ? s.skin : faces[0], !resume);   // on a resume keep the face op24 left, don't reset to the scene default
+    const cam = resume && story && story.sceneCam;
+    if (cam) {   // resume the scene exactly where the VN interlude left it: camera, roll and view too (op26/op22 re-drive them from here)
+      view.zoom = cam.view.zoom; view.x = cam.view.x; view.y = cam.view.y;
+      p.roll = cam.roll || 0;
+      if (cam.fitBox) p.fitBox = cam.fitBox;
+    } else {
+      view.zoom = 1; view.x = 0; view.y = 0;
+      p.roll = 0;   // a fresh scene starts upright; the story's op22 rolls it
+      if (start) playAnim(start);
+      p.fitBox = sceneFrame(p, s);
+    }
     if (!preloadOn()) p.dropOthers();
   }).catch(err => { if (p === player && cur.cg === s) $('msg').textContent = String(err && err.message || err); });
 }
@@ -948,7 +957,7 @@ function renderGroups() {
   }
 }
 
-function renderSkins(names, active) {
+function renderSkins(names, active, apply = true) {
   const box = $('skins');
   box.innerHTML = '';
   for (const n of names) {
@@ -960,7 +969,7 @@ function renderSkins(names, active) {
   }
   cur.skins = names;
   renderRail();
-  if (active) setSkin(active);
+  if (active && apply) setSkin(active);
 }
 
 // Icons from the game's uis bundle; text stands in if a file is missing.
@@ -1998,6 +2007,7 @@ function captureLayers() {
 // Layers start hidden; the script turns the ones it needs on. (The prefab's setup pose has them all on,
 // which is the artist's editor state, not the scene's starting state.)
 function initLayers() {
+  if (story.sceneReused) return;   // a resumed scene kept its skeleton, so its layers (and story.layers / story.onAttach) are intact; leave them
   captureLayers();
   story.layers = {};
   for (const slot in story.onAttach) story.layers[slot] = false;
@@ -2214,6 +2224,7 @@ async function loadScene(id) {
 // Leave the CG scene, back to the room's VN sprites / backdrop (reload the main model, hidden; op2 steps fade it in).
 async function sceneToSprites() {
   if (!cur.cg) return;
+  if (story) story.sceneCam = { fitBox: player.fitBox && { ...player.fitBox }, roll: player.roll || 0, view: { zoom: view.zoom, x: view.x, y: view.y } };   // remember the scene's camera so a re-show after the VN interlude resumes it (showActor is about to overwrite it)
   await showActor();
 }
 // The #storyfade cover, tweened for an op16 self-fade transition (fade to the colour, swap, fade back).
@@ -2306,6 +2317,7 @@ async function startStory(roomIndex, noAuto) {
   camToken++; fadeToken++; rollToken++;
   shakeToken++; viewShakeToken++; blindToken++; clearBlinds(); stopTremble(); $('stage').style.transform = '';   // a clean slate (also on a debug-rewind rebuild)
   if (player) player.extras.length = 0;   // a fresh room has no VN extras yet; without this a rewind rebuild piles new extras onto the old ones
+  if (player) player.clearSkeletons();   // a new room (or a debug rebuild) starts its scenes fresh: forget any kept scene skeletons so they don't resume stale state from a previous visit
   stopStorySound();
   const token = {};
   const steps = data.scripts[room.script];
