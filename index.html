@@ -74,8 +74,8 @@
   #storybg, #storybgB { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; background: #000;
     z-index: 0; pointer-events: none; opacity: 0; }   /* two layers behind the (transparent) scene canvas, for crossfades */
   #storyfade { position: absolute; inset: 0; z-index: 4; pointer-events: none; opacity: 0; background: #000; }   /* above the dialogue (z 3) and buttons: an op16 fade darkens the whole screen, UI included */
-  #storyblinds { position: absolute; inset: 0; z-index: 2; pointer-events: none; display: none; }   /* op9 type-2 vertical-blinds transition */
-  #storyblinds > div { position: absolute; inset: 0; background-size: cover; background-position: center; }
+  #storyblinds { position: absolute; inset: 0; z-index: 4; pointer-events: none; display: none; }   /* op9 type-2 vertical-blinds transition: above the dialogue (z 3), buttons and menu, like the full-screen fade */
+  #storyblinds > div { position: absolute; top: 0; bottom: 0; }   /* each blind strip; left/width/transform set inline per strip */
   #dbg { position: absolute; top: 8px; left: 50%; transform: translateX(-50%); z-index: 5; pointer-events: none;
     max-width: 94%; padding: 4px 10px; border-radius: 6px; background: rgba(10, 11, 14, .8); color: #d7e0ea;
     font: 12px/1.4 ui-monospace, Menlo, Consolas, monospace; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -1199,7 +1199,7 @@ let seeking = false, dbgBusy = false;
 const OP_NAMES = {
   1: 'line', 2: 'actor show/hide/exit', 3: 'actor face', 9: 'background', 10: 'music', 11: 'sfx', 12: 'screen fade/flash/shake',
   13: 'shake', 15: 'wait', 16: 'scene', 17: 'actor move/scale', 18: 'actor action', 22: 'camera roll', 23: 'anim loop', 24: 'face', 25: 'layer',
-  26: 'camera move/zoom', 29: 'event clips', 30: 'voice loop', 31: 'loop sfx',
+  20: 'camera move', 21: 'camera zoom', 26: 'camera move/zoom', 29: 'event clips', 30: 'voice loop', 31: 'loop sfx',
   51: 'fx position', 52: 'fx scale', 53: 'fx rotate', 54: 'fx on/off', 55: 'fx play', '-1': 'end room', '-2': 'wait for tap',
 };
 const storyData = cid => (storyCache[cid] ||= fetch(CGS + 'stories/' + cid + '.json').then(r => r.ok ? r.json() : null).catch(() => null));
@@ -1222,7 +1222,9 @@ const STORY_OPS = {
   23: ([n, speed, loop, next]) => playLoop(n, speed, loop, next),  // animation loop
   24: ([n]) => setFace(n),                                         // face (skin Face_NN)
   25: ([n, on]) => setLayer('Slot_' + two(n), !!on),               // layer slot on/off
-  26: a => moveCamera(...a),                                       // camera move / zoom
+  26: a => moveCamera(...a),                                       // camera move / zoom (both at once)
+  20: a => moveCameraXY(...a),                                     // camera move only (x,y; keeps the zoom) - a half of op26 (Dumper)
+  21: a => zoomCamera(...a),                                       // camera zoom only (z; keeps the position) - the other half of op26 (Dumper)
   22: a => rollCamera(...a),                                       // camera roll
   15: ([ms]) => sleep(ms),                                         // wait
   10: ([n]) => playMusic(n),                                       // music (bgm track)
@@ -1232,7 +1234,7 @@ const STORY_OPS = {
   29: ([ch, lo, hi]) => setEventClips(ch, lo, hi),                 // clips for the skeleton's SE_0N events
   2: a => actorPose(...a),                                         // VN sprite: [slot, motion preset, fade] - fade in/out, preset 6 = exit left
   3: ([slot, n]) => actorFace(slot, n),                            // VN sprite: set face Emo_<n>
-  17: a => actorMove(...a),                                        // VN sprite: move / scale the actor; blocks so chained moves run in sequence
+  17: a => actorMove(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[6] == null),   // VN sprite: move / scale; NO delay field = hold the script for the whole move (Dumper), else delay (0 = carry on)
   18: ([slot, play, then]) => actorAction(slot, play, then),       // VN sprite: play action anim (1 = hit, N>=11 = Act_N) then settle into `then`
   19: ([slot, n]) => actorSkin(slot, n),                           // VN sprite: set the actor's skin to Lv<n> (she returns from a CG in a new outfit state) (Dumper)
   // op13 shake. type 1 (nod) / type 2 (head shake) are FIXED gestures: `c` is 0 in ~97% of their uses (corpus), so
@@ -1404,21 +1406,25 @@ async function ensureExtra(slot) {
   r.loading = build;
   try { return await build; } finally { r.loading = null; }
 }
-// op2 [slot, type, b]: b picks the slot (0 = right, 1 = middle, 2 = left). 2 / 8 = hide (fade out in place);
-// 5 = exit right, 6 = exit left (slide off-screen, no fade); 3 = enter from the right, 4 = enter from the left
-// (slide in to slot b, no fade); 9 = on-screen effect of unknown meaning (left alone); 1 / 7 / other = show (fade in at slot b).
+// op2 [slot, type, b]: b picks the slot (0 = right, 1 = middle, 2 = left). All fades are LINEAR skeleton alpha (Dumper).
+// 2 = instant hide (~0ms, not waited); 8 = slow hide in place (~1s, the script WAITS); 7 = slow show (~1s, WAITS);
+// 1 / other = show (fade in at slot b, ~200ms, not waited); 5 = exit right, 6 = exit left (slide off-screen, no fade);
+// 3 = enter from the right, 4 = enter from the left (slide in to slot b, no fade); 9 = on-screen effect of unknown meaning (left alone).
+// (type 7/8 durations + the wait, and the linear curve, measured by Dumper on 10025 r1 steps 21-30 / 10034.)
 function actorPose(slot, type, b) {
   if (slot === 10 && story && type !== 9) story.mainShown = !(type === 2 || type === 8);   // remember the main actor's visibility even while a scene covers it (op2 is skipped below when cur.cg), so a scene-return can restore it
   if (cur.cg) return;
   if (slot === 10) {   // slot 10 is the camera: an exit pans the view so the actor leaves frame
-    if (type === 2 || type === 8) { fadeMain(0); return; }
-    fadeMain(1);
+    if (type === 2) { fadeMain(0, 0); return; }                              // instant hide, not waited
+    if (type === 8) return fadeMain(0, ACTOR_SLOW_MS);                        // slow hide (~1s), the script WAITS
+    const showP = fadeMain(1, type === 7 ? ACTOR_SLOW_MS : ACTOR_SHOW_MS);    // show: type 7 slow (~1s), else ~200ms
     if (type === 5) actorMove(10, 2800, -view.y, view.zoom * 100, 500);        // exit right
     else if (type === 6) actorMove(10, -2800, -view.y, view.zoom * 100, 500);  // exit left
-    return;
+    return type === 7 ? showP : undefined;                                   // type 7 is waited; type 1/other run on
   }
   const r = story.actors[slot], a = r && r.extra;
-  if (type === 2 || type === 8) { if (a) tweenAlpha(a, 0); return; }   // hide where it stands
+  if (type === 2) { if (a) tweenAlpha(a, 0, 0); return; }                     // instant hide, not waited
+  if (type === 8) return a ? tweenAlpha(a, 0, ACTOR_SLOW_MS) : undefined;     // slow hide (~1s), WAITS
   if (type === 5 || type === 6) {                                      // slide the actor off-screen (no fade), then hide
     if (a) { a.exited = true; const w = VN_FRAME.height * GAME_FRAME.aspect, ms = 500;
       actorMove(slot, a.x + (type === 5 ? w : -w), a.y, a.scale * 100, ms);
@@ -1440,29 +1446,36 @@ function actorPose(slot, type, b) {
     if (!x || !story || cur.cg) return;
     x._mt = (x._mt || 0) + 1; x.x = slotX(b); x.y = 0; x.scale = EXTRA_SCALE; x.exited = false;
     if (!x.visible) x.alpha = 0;   // re-appearing from off-screen/hidden: fade up from nothing (an exit leaves alpha at 1)
-    tweenAlpha(x, 1);
+    const showP = tweenAlpha(x, 1, type === 7 ? ACTOR_SLOW_MS : ACTOR_SHOW_MS);   // type 7 = slow show (~1s, waited), else ~200ms
+    if (type === 7) return showP;   // type 7 is waited
   });
 }
 let fadeTokenMain = 0;
-function fadeMain(to) {   // fade the main model via its own skeleton alpha
-  const sk = player.skeleton; if (!sk) return;
-  if (seeking) { sk.color.a = to; return; }   // instant during a debug rewind-replay
-  fadeTokenMain++; const token = fadeTokenMain, t0 = performance.now(), from = sk.color.a;
-  const show = to > 0, ms = show ? 220 : 400;   // op2 show: 220ms OutQuad (Dumper measured on 10164 r2 step 9); hide: 400ms linear (unmeasured, left as-is)
-  const tick = now => { if (token !== fadeTokenMain || player.skeleton !== sk) return;   // stop if the model was swapped (e.g. the CG scene loaded) - never fade the new one
-    const t = Math.min(1, (now - t0) / ms), e = show ? 1 - (1 - t) * (1 - t) : t; sk.color.a = from + (to - from) * e;
-    if (t < 1) requestAnimationFrame(tick); };
-  requestAnimationFrame(tick);
+const ACTOR_SHOW_MS = 200;    // op2 type 1 (and 5/6) show: linear, ~200ms (Dumper, re-measured on 10025 r1 - was 220ms OutQuad)
+const ACTOR_SLOW_MS = 1000;   // op2 type 7 slow show / type 8 slow hide: linear ~1s, and the script WAITS for both (Dumper, 10025 r1 steps 21-30)
+function fadeMain(to, ms) {   // fade the main model via its own skeleton alpha, LINEAR (Dumper: the game's skeleton alpha is linear); ms 0/undefined = instant. Returns a promise that resolves when the fade ends, so a caller can await it.
+  const sk = player.skeleton; if (!sk) return Promise.resolve();
+  fadeTokenMain++; const token = fadeTokenMain;   // bump BEFORE the early return, so an instant hide (type 2) or a seek also stops a fade that is still running
+  if (seeking || !ms) { sk.color.a = to; return Promise.resolve(); }   // instant during a debug rewind-replay, or a 0ms (type-2) hide
+  const t0 = performance.now(), from = sk.color.a;
+  return new Promise(res => {
+    const tick = now => { if (token !== fadeTokenMain || player.skeleton !== sk) return res();   // stop if superseded or the model was swapped (e.g. the CG scene loaded) - never fade the new one
+      const t = Math.min(1, (now - t0) / ms); sk.color.a = from + (to - from) * t;
+      if (t < 1) requestAnimationFrame(tick); else res(); };
+    requestAnimationFrame(tick);
+  });
 }
-function tweenAlpha(a, to) {   // fade an extra actor
-  if (seeking) { a.alpha = to; a.visible = to > 0; return; }   // instant during a debug rewind-replay
-  a._at = (a._at || 0) + 1; const token = a._at, t0 = performance.now(), from = a.alpha == null ? 0 : a.alpha;
-  const show = to > 0, ms = show ? 220 : 400;   // op2 show: 220ms OutQuad (Dumper); hide: 400ms linear (unmeasured)
+function tweenAlpha(a, to, ms) {   // fade an extra actor, LINEAR; ms 0/undefined = instant. Returns a promise that resolves when the fade ends.
+  a._at = (a._at || 0) + 1; const token = a._at;   // bump BEFORE the early return, so an instant hide (type 2) or a seek also stops a fade that is still running
+  if (seeking || !ms) { a.alpha = to; a.visible = to > 0; return Promise.resolve(); }   // instant during a debug rewind-replay, or a 0ms (type-2) hide
+  const t0 = performance.now(), from = a.alpha == null ? 0 : a.alpha;
   a.visible = true;
-  const tick = now => { if (token !== a._at) return;
-    const t = Math.min(1, (now - t0) / ms), e = show ? 1 - (1 - t) * (1 - t) : t; a.alpha = from + (to - from) * e;
-    if (t < 1) requestAnimationFrame(tick); else if (to === 0) a.visible = false; };
-  requestAnimationFrame(tick);
+  return new Promise(res => {
+    const tick = now => { if (token !== a._at) return res();
+      const t = Math.min(1, (now - t0) / ms); a.alpha = from + (to - from) * t;
+      if (t < 1) requestAnimationFrame(tick); else { if (to === 0) a.visible = false; res(); } };
+    requestAnimationFrame(tick);
+  });
 }
 // The game lights the speaking actor and darkens the others (no opcode drives it - it follows the line's speaker).
 // Done per actor via each skeleton's own tint, so in a multi-actor scene only the non-speakers dim (a whole-canvas
@@ -1634,34 +1647,48 @@ async function bgFadeBlack(bg, color) {
   if (seeking) { showBg(bg, color, false); return; }   // instant during a debug rewind-replay
   await sceneFade('000000', 1, SCENE_FADE_MS);   // cover the whole screen to black (the old line darkens under it)
   if (!story) return;
+  $('dialog').hidden = true;                     // the game drops the old name+text at full black (Dumper); a following op1 re-shows it via showLine
   showBg(bg, color, false);                      // swap the backdrop instantly, hidden behind the black cover
   sceneFade('000000', 0, SCENE_FADE_MS);         // brighten back - NOT awaited, so the next steps run as it lifts
 }
 function revealScene() { const el = $('player'); el.style.transition = 'none'; el.style.filter = 'none'; el.style.opacity = '1'; }   // show the scene (over the backdrop)
 function hideScene() { const el = $('player'); el.style.transition = 'none'; el.style.filter = 'none'; el.style.opacity = '0'; }     // hide the scene, leaving the backdrop
 
-// op9 type 2: a vertical-blinds transition. The screen is cut into slats; each slat's opaque band grows from
-// its right edge leftward (a leftward sweep). The slats close over the picture to BLACK, then the same sweep
-// runs again with the NEW backdrop, so the blinds "close twice" - once to black, once to reveal (per the game).
-const BLIND_SLATS = 12, BLIND_MS = 1250, BLIND_HOLD = 150, BLIND_SPREAD = 0.78;
+// op9 type 2: a vertical-blinds transition. The screen is cut into 10 strips; each strip's black block grows from
+// its LEFT edge (a staggered left->right sweep) to close over the old picture to BLACK (the script waits for this),
+// then the strips recede toward their right edge to reveal the new backdrop - whatever fades in meanwhile (a new
+// line, an actor) shows through the opening strips, as in the game (Dumper: 10034 r1).
+// Each strip is a solid div animated via transform: scaleX (GPU-composited). An earlier version animated one
+// full-screen mask-image gradient, which re-rasterizes every frame and hitched ~84ms on its first raster (measured
+// on 10025 r1); solid strips raster once and only their transform changes per frame, so there is no such stall.
+const BLIND_SLATS = 10, BLIND_MS = 1360, BLIND_HOLD = 140, BLIND_SPREAD = 0.66;   // Dumper, measured strip-by-strip on 10025 r1 + 10034 r1: 10 strips, each 1/10 wide filling from its left edge, a new strip every ~0.10s, each ~0.46s linear, ~1.36s per sweep, ~0.14s black between. SPREAD = last start / total = 0.9/1.36.
 let blindToken = 0;
-function blindMask(p) {   // p 0..1 global progress; each slat fills with #000 from its LEFT edge, staggered left->right
-  const sw = 100 / BLIND_SLATS, S = BLIND_SPREAD, stops = [];
-  for (let i = 0; i < BLIND_SLATS; i++) {
-    const c = BLIND_SLATS > 1 ? i / (BLIND_SLATS - 1) : 0;
-    const f = Math.max(0, Math.min(1, (p - c * S) / (1 - S)));   // this slat's closed fraction (leftmost leads)
-    const L = i * sw, B = L + f * sw, R = L + sw;
-    stops.push(`#000 ${L.toFixed(3)}%`, `#000 ${B.toFixed(3)}%`, `transparent ${B.toFixed(3)}%`, `transparent ${R.toFixed(3)}%`);
-  }
-  return `linear-gradient(90deg, ${stops.join(', ')})`;
+function blindFrac(i, p) {   // strip i's filled fraction 0..1 at global progress p (leftmost leads, staggered by SPREAD)
+  const c = BLIND_SLATS > 1 ? i / (BLIND_SLATS - 1) : 0;
+  return Math.max(0, Math.min(1, (p - c * BLIND_SPREAD) / (1 - BLIND_SPREAD)));
 }
-function blindClose(layer, ms, token) {   // grow the slats shut over ms (alpha mask: #000 band = layer shows)
+function makeBlindStrips() {   // 10 solid black strip divs, one per column; returns the array.
+  // Edges are SNAPPED to whole device pixels so adjacent strips meet exactly - percentage widths (52.4px strips on a
+  // 524px frame) landed between pixels and left ~1px seams that showed the picture through the "black" hold (Dumper).
+  const box = $('storyblinds'); box.innerHTML = ''; box.style.display = 'block';
+  const dpr = window.devicePixelRatio || 1, cw = box.clientWidth, W = cw * dpr, strips = [];
+  const edge = i => i === BLIND_SLATS ? cw : Math.round(i * W / BLIND_SLATS) / dpr;   // internal edges snapped to device px (shared: strip i's e1 == strip i+1's e0); the last edge is the exact box width so nothing is left uncovered at the right
+  for (let i = 0; i < BLIND_SLATS; i++) {
+    const e0 = edge(i), e1 = edge(i + 1);
+    const d = document.createElement('div');
+    d.style.cssText = `position:absolute; top:0; bottom:0; left:${e0}px; width:${e1 - e0}px; right:auto; background:#000; transform:scaleX(0.0001); transform-origin:left center; will-change:transform;`;   // start at a sub-pixel (invisible) width, not 0, so every strip's GPU layer is promoted at layout and none is created mid-sweep (would hitch)
+    box.appendChild(d); strips.push(d);
+  }
+  return strips;
+}
+function blindSweep(strips, ms, token, open) {   // close: each strip scaleX 0->1 from its left edge; open: scaleX 1->0 toward its right edge (clears from the left)
+  for (const d of strips) d.style.transformOrigin = open ? 'right center' : 'left center';
   return new Promise(res => {
     const t0 = performance.now();
     const tick = now => {
       if (token !== blindToken) return res();
-      const t = Math.min(1, (now - t0) / ms), m = blindMask(t);
-      layer.style.webkitMaskImage = m; layer.style.maskImage = m;
+      const t = Math.min(1, (now - t0) / ms);
+      for (let i = 0; i < strips.length; i++) { const f = blindFrac(i, t), s = open ? 1 - f : f; strips[i].style.transform = 'scaleX(' + Math.max(0.0001, s).toFixed(4) + ')'; }   // keep a sub-pixel floor so a strip's layer isn't dropped and re-created mid-sweep
       if (t < 1) requestAnimationFrame(tick); else res();
     };
     requestAnimationFrame(tick);
@@ -1670,18 +1697,23 @@ function blindClose(layer, ms, token) {   // grow the slats shut over ms (alpha 
 function clearBlinds() { const box = $('storyblinds'); box.style.display = 'none'; box.innerHTML = ''; }
 async function blindsTransition(bg, color) {
   if (seeking) { showBg(bg, color, false); return; }   // instant during a debug rewind-replay
-  const box = $('storyblinds'); box.innerHTML = ''; box.style.display = 'block';
   const token = ++blindToken;
-  const layer = css => { const d = document.createElement('div'); d.style.cssText = css; d.style.webkitMaskImage = d.style.maskImage = blindMask(0); box.appendChild(d); return d; };
-  await blindClose(layer('background:#000;'), BLIND_MS, token);      // 1) close to black, slats sweeping left->right over the old picture
+  const strips = makeBlindStrips();
+  void $('storyblinds').offsetHeight;   // lay the strips out now (during the preceding hide), not mid-sweep
+  await blindSweep(strips, BLIND_MS, token, false);                // 1) close to black, strips sweeping left->right over the old picture - the script waits for THIS only
   if (token !== blindToken || !story) { if (token === blindToken) clearBlinds(); return; }
-  showBg(bg, color, false);                                         // swap the real backdrop, hidden behind the black slats
-  const bgCss = bg ? `background:#000 center/cover no-repeat url("${CGS}bg/bg${pad4(bg)}.webp");`
-                   : `background:#${(((color || 0) >>> 0) & 0xffffff).toString(16).padStart(6, '0')};`;
-  await new Promise(r => setTimeout(r, BLIND_HOLD));                // brief hold on full black
-  if (token !== blindToken || !story) { if (token === blindToken) clearBlinds(); return; }
-  await blindClose(layer(bgCss), BLIND_MS, token);                  // 2) same sweep again, now revealing the new backdrop
-  if (token === blindToken) clearBlinds();
+  $('dialog').hidden = true;                                        // drop the old name+text at full black (Dumper, like mode 1); a following op1 re-shows it via showLine
+  const cover = document.createElement('div');                     // a solid black sheet over the whole box during the hold: guarantees full black and hides the backdrop swap, even if a strip seam ever survives at some zoom (Dumper)
+  cover.style.cssText = 'position:absolute; inset:0; background:#000;';
+  $('storyblinds').appendChild(cover);
+  showBg(bg, color, false);                                         // swap the real backdrop, now hidden under the strips + cover
+  (async () => {   // 2) hold on black, then sweep the strips OPEN - NOT awaited, so the new line / actor-in fade in VISIBLY through the opening strips (Dumper: 10034 r1, the character shows inside the open slats)
+    await new Promise(r => setTimeout(r, BLIND_HOLD));
+    if (token !== blindToken || !story) { if (token === blindToken) clearBlinds(); return; }
+    cover.remove();                                                 // lift the cover; the fully-closed strips take over for the open sweep
+    await blindSweep(strips, BLIND_MS, token, true);               // clear the strips away from the left, revealing the new backdrop and whatever faded in meanwhile
+    if (token === blindToken) clearBlinds();
+  })();
 }
 
 // op13 [slot, type, ...]: a shake. type 3 jitters the whole stage/UI (confirmed on 10012's grab); type 2
@@ -2064,7 +2096,6 @@ function applyLayers() { for (const slot in story.layers) setLayer(slot, story.l
 
 // Script camera to a world box (skeleton units). The CG camera sits 450 units back and sees a height of
 // h at its rest distance (z = 45000 = 450 * 100); x, y, z are world centiunits (see cg-story.md).
-let camToken = 0;
 function targetBox(x, y, z) {
   // Frame height is affine in the camera distance z: the distance term (z/45000 of the scene height - 45000 is
   // the prefab's own view) PLUS a ~0.23 baseline, the game's closest framing. A plain multiplier can't match
@@ -2072,32 +2103,75 @@ function targetBox(x, y, z) {
   const h = story.scene.h, height = h * (z / 45000 + 0.23), width = height * GAME_FRAME.aspect;
   return { x: x * h / 51960 - width / 2, y: y * h / 51960 - height / 2, width, height };
 }
+// The scene camera, kept in op26 units (x, y, z). targetBox is affine in all three, so tweening HERE (then
+// recomputing the box each frame) matches the old box-corner tween exactly for op26 - but it also lets op20
+// (position only) and op21 (zoom only) run as two independent channels that share player.fitBox without
+// fighting, since fitBox.x/.y depend on z too and separate tokens alone would not keep them in step (Dumper).
+let cam = null;     // { x, y, z } live camera, or null before any scene camera is driven (re-seeded per scene)
+let camPos = null;  // position tween { from:{x,y}, to:{x,y}, mode, ease, t0, ms } or null
+let camZoom = null; // zoom tween     { from, to, mode, ease, t0, ms } or null
+let camRaf = 0;     // running rAF id (0 = none); one loop advances whichever channels are live
+function camInvert(b) {   // fitBox -> (x, y, z): the inverse of targetBox, to seed cam from the current framing
+  const h = story.scene.h;
+  return { x: (b.x + b.width / 2) * 51960 / h, y: (b.y + b.height / 2) * 51960 / h, z: 45000 * (b.height / h - 0.23) };
+}
+function camEnsure() { if (!cam) cam = (player && player.fitBox) ? camInvert(player.fitBox) : { x: 0, y: 0, z: 45000 }; return cam; }
+function camWrite() { if (cam && player) player.fitBox = targetBox(cam.x, cam.y, cam.z); }
+function camCancel() { camPos = camZoom = null; }   // stop all camera motion (both channels), leaving cam where it is
+const camPhase = (now, c) => {   // 0..1 progress; mode 3 ping-pongs (out over ms, back over ms, repeat)
+  if (c.mode !== 3) return Math.min(1, (now - c.t0) / c.ms);
+  const k = (now - c.t0) % (2 * c.ms); return k < c.ms ? k / c.ms : (2 * c.ms - k) / c.ms;
+};
+function camKick() {   // (re)start the shared loop if it isn't already running
+  if (camRaf) return;
+  const tick = now => {
+    camRaf = 0;
+    if (!player) { camPos = camZoom = null; return; }
+    let live = false;
+    if (camPos) {
+      const p = camPhase(now, camPos), e = camPos.ease(p);
+      cam.x = camPos.from.x + (camPos.to.x - camPos.from.x) * e;
+      cam.y = camPos.from.y + (camPos.to.y - camPos.from.y) * e;
+      if (camPos.mode !== 3 && p >= 1) camPos = null; else live = true;
+    }
+    if (camZoom) {
+      const p = camPhase(now, camZoom), e = camZoom.ease(p);
+      cam.z = camZoom.from + (camZoom.to - camZoom.from) * e;
+      if (camZoom.mode !== 3 && p >= 1) camZoom = null; else live = true;
+    }
+    camWrite();
+    if (live) camRaf = requestAnimationFrame(tick);
+  };
+  camRaf = requestAnimationFrame(tick);
+}
+// op26 [x, y, z, mode, ease, ms]: drive BOTH channels - move to (x,y) and zoom to z together.
 function moveCamera(x, y, z, mode, ease, ms) {
   if (mode === 5 || z === 0) return;   // mode 5 (and z 0) is a screen shake, not a reframe; negative z is a valid tight close-up (z/45000 + 0.23)
-  if (!cur.cg) { camToken++; return; }   // no CG scene shown yet (VN-actor intro / backdrop): op26 is a scene-layer camera (targetBox is in scene space) and must not reframe the live actor, which keeps its actorFrame
-  const to = targetBox(x, y, z), from = player.fitBox;
-  camToken++;
-  if (!from || mode === 0 || !ms || seeking) { player.fitBox = to; return; }
-  const token = camToken, t0 = performance.now(), a = { ...from };
-  const easeInOut = camEase(ease);
-  const at = e => ({ x: a.x + (to.x - a.x) * e, y: a.y + (to.y - a.y) * e, width: a.width + (to.width - a.width) * e, height: a.height + (to.height - a.height) * e });
-  if (mode === 3) {   // ping-pong: ease out to the target over ms, back over ms, repeating until the next camera op cancels it (Dumper: mode 3 = endless back-and-forth, ms is one way)
-    const tick = now => {
-      if (token !== camToken || !player) return;
-      const c = (now - t0) % (2 * ms), p = c < ms ? c / ms : (2 * ms - c) / ms;
-      player.fitBox = at(easeInOut(p));
-      requestAnimationFrame(tick);
-    };
-    requestAnimationFrame(tick);
-    return;
-  }
-  const tick = now => {
-    if (token !== camToken || !player) return;
-    const t = Math.min(1, (now - t0) / ms);
-    player.fitBox = at(easeInOut(t));
-    if (t < 1) requestAnimationFrame(tick);
-  };
-  requestAnimationFrame(tick);
+  if (!cur.cg) { camCancel(); return; }   // no CG scene shown yet (VN-actor intro / backdrop): op26 is a scene-layer camera (targetBox is in scene space) and must not reframe the live actor, which keeps its actorFrame
+  camEnsure();
+  if (mode === 0 || !ms || seeking) { camPos = camZoom = null; cam = { x, y, z }; camWrite(); return; }   // jump
+  const easeFn = camEase(ease), t0 = performance.now();
+  camPos = { from: { x: cam.x, y: cam.y }, to: { x, y }, mode, ease: easeFn, t0, ms };
+  camZoom = { from: cam.z, to: z, mode, ease: easeFn, t0, ms };
+  camKick();
+}
+// op20 [x, y, mode, ease, ms]: move the camera (x,y) only, leaving the zoom channel as it is (running or at rest). A half of op26.
+function moveCameraXY(x, y, mode, ease, ms) {
+  if (mode === 5) return;
+  if (!cur.cg) { camPos = null; return; }
+  camEnsure();
+  if (mode === 0 || !ms || seeking) { camPos = null; cam.x = x; cam.y = y; camWrite(); return; }
+  camPos = { from: { x: cam.x, y: cam.y }, to: { x, y }, mode, ease: camEase(ease), t0: performance.now(), ms };
+  camKick();
+}
+// op21 [z, mode, ease, ms]: zoom the camera (z) only, leaving the position channel as it is. The other half of op26.
+function zoomCamera(z, mode, ease, ms) {
+  if (mode === 5 || z === 0) return;
+  if (!cur.cg) { camZoom = null; return; }
+  camEnsure();
+  if (mode === 0 || !ms || seeking) { camZoom = null; cam.z = z; camWrite(); return; }
+  camZoom = { from: cam.z, to: z, mode, ease: camEase(ease), t0: performance.now(), ms };
+  camKick();
 }
 
 // Speaker name colours. The colour comes from the room's castColor (one token per cast slot, from the savg trailer):
@@ -2323,7 +2397,7 @@ function sceneFade(hex, to, ms) {   // rAF-tween the #storyfade cover opacity (c
 async function sceneStep([scene, transition, color, camX, camY, camZ, roll, visible]) {
   stopTremble();   // a type-4 tremble clears on the transition to the next scene (confirmed in-game)
   fxStopAll();   // a scene change / end stops ALL effects (op54 slots + op55 loops) and clears live particles, as in the game
-  camToken++; rollToken++;   // cancel any running mode-3 ping-pong camera / roll loop from the scene we are leaving
+  camCancel(); cam = null; rollToken++;   // cancel any running camera / roll motion and forget the camera so the next scene re-seeds it from its own framing
   const show = scene !== 0 && scene !== 98 && visible !== 0;   // scene 98 has no CG: it clears the scene (its paired op9 98 makes the backdrop black)
   const selfFade = transition !== 0;
   const col = (color >>> 0) & 0xffffff, hex = col >= 0x202020 ? col.toString(16).padStart(6, '0') : '000000';   // tiny values are typos -> black
@@ -2355,7 +2429,7 @@ function endStory() {
 }
 function exitStory() {
   if (!story) return;
-  camToken++; fadeToken++; rollToken++;
+  camCancel(); cam = null; fadeToken++; rollToken++;
   stopStorySound();
   clearStoryAudio();   // free the prefetched audio blobs for this room
   fxStopAllLoops();   // stop any op55 range loops before dropping the story
@@ -2386,7 +2460,7 @@ async function startStory(roomIndex, noAuto) {
   const noScene = room.scene == null || room.scene === 'None';   // a few rooms (10176 "For the Alliance") have no CG scene: they play the model on a backdrop, no op16
   const scene = noScene ? null : findScene(room.scene);   // by id across all characters (borrowed scenes); null for a no-scene room
   if (!noScene && !scene) return;   // a real scene we can't find (missing asset) -> don't open a broken room
-  camToken++; fadeToken++; rollToken++;
+  camCancel(); cam = null; fadeToken++; rollToken++;
   shakeToken++; viewShakeToken++; blindToken++; clearBlinds(); stopTremble(); $('stage').style.transform = '';   // a clean slate (also on a debug-rewind rebuild)
   if (player) player.extras.length = 0;   // a fresh room has no VN extras yet; without this a rewind rebuild piles new extras onto the old ones
   if (player) player.clearSkeletons();   // a new room (or a debug rebuild) starts its scenes fresh: forget any kept scene skeletons so they don't resume stale state from a previous visit
