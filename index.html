@@ -1382,7 +1382,10 @@ function actorFrame(cid, idx) {
 // Lazily build the extra actor for a slot (11, 12, ...) from its cast member's model. Cached in story.actors.
 async function ensureExtra(slot) {
   const r = story.actors[slot] || (story.actors[slot] = {});
-  if (r.extra) return r.extra;
+  if (r.extra) {
+    if (!player.extras.includes(r.extra)) { r.extra.alpha = 0; r.extra.visible = false; player.extras.push(r.extra); }   // a CG (showScene) cleared player.extras; re-add the cached actor hidden, the caller (op2 show / restoreExtras) reveals it
+    return r.extra;
+  }
   if (r.loading) return r.loading;          // a build is already in flight (e.g. op3 started it): await the same one
   const cid = story.cast && story.cast[slot - 10], st = slotStage(slot), m = cid && modelFor(cid, vnStage(cid, st));
   if (!m) return null;                      // the cast member has no model (speak-only)
@@ -1413,6 +1416,11 @@ async function ensureExtra(slot) {
 // (type 7/8 durations + the wait, and the linear curve, measured by Dumper on 10025 r1 steps 21-30 / 10034.)
 function actorPose(slot, type, b) {
   if (slot === 10 && story && type !== 9) story.mainShown = !(type === 2 || type === 8);   // remember the main actor's visibility even while a scene covers it (op2 is skipped below when cur.cg), so a scene-return can restore it
+  if (slot >= 11 && story && type !== 9) {   // same for an extra: remember its intended visibility + slot while a CG covers it, so restoreExtras can bring back the flagged ones on return (Dumper)
+    const r = story.actors[slot] || (story.actors[slot] = {});
+    r.shown = !(type === 2 || type === 8 || type === 5 || type === 6);   // 2/8 hide, 5/6 exit; 1/7 show, 3/4 enter -> shown
+    if (r.shown && b != null) r.slotB = b;   // remember the target slot of the show/enter
+  }
   if (cur.cg) return;
   if (slot === 10) {   // slot 10 is the camera: an exit pans the view so the actor leaves frame
     if (type === 2) { fadeMain(0, 0); return; }                              // instant hide, not waited
@@ -1492,6 +1500,7 @@ function setActorDim(speaker) {
   }
 }
 function actorFace(slot, n) {
+  if (slot >= 11 && story) (story.actors[slot] || (story.actors[slot] = {})).face = n;   // remember an extra's face even under a CG (op3 during the CG, applied on return by restoreExtras)
   if (cur.cg) return;
   if (slot === 10) {
     if (!groups) return;
@@ -1525,9 +1534,10 @@ function applyActorFaceOrDefault(a, r) { if (a) applyActorFace(a, r && r.face !=
 // op19 [slot, n]: set the VN actor's skin to Lv<n> (Lv1/Lv2/Lv3). The game uses it when she returns from a CG in a
 // changed outfit state. Reset the slots and reapply the current expression (and, for an extra, its remembered face).
 function actorSkin(slot, n) {
-  if (cur.cg || !n) return;
+  if (!n) return;
   const name = 'Lv' + n;
   if (slot === 10) {
+    if (cur.cg) return;             // the CG owns player.skeleton; the main skin is set by showActor/a later op19 on return
     const sk = player && player.skeleton;
     if (!sk || !sk.data.skins.some(k => k.name === name)) return;
     sk.setSkinByName(name); sk.setSlotsToSetupPose();
@@ -1536,7 +1546,8 @@ function actorSkin(slot, n) {
     return;
   }
   const r = story.actors[slot] || (story.actors[slot] = {});
-  r.skin = name;                    // ensureExtra applies this when (re)building the actor
+  r.skin = name;                    // remember it (even under a CG: op19 during the CG is applied on return); ensureExtra/restoreExtras apply it when (re)building the actor
+  if (cur.cg) return;               // don't touch a live skeleton while a CG is up
   const a = r.extra;
   if (a && a.skeleton.data.skins.some(k => k.name === name)) {
     a.skeleton.setSkinByName(name); a.skeleton.setSlotsToSetupPose();
@@ -2372,6 +2383,22 @@ async function sceneToSprites() {
   if (!cur.cg) return;
   if (story) story.sceneCam = { fitBox: player.fitBox && { ...player.fitBox }, roll: player.roll || 0, view: { zoom: view.zoom, x: view.x, y: view.y } };   // remember the scene's camera so a re-show after the VN interlude resumes it (showActor is about to overwrite it)
   await showActor();
+  await restoreExtras();   // bring back the extra slots the CG hid but an op2 re-flagged as shown (Dumper: same rule per extra slot as the main actor)
+}
+// On a CG return, re-show the extras that were flagged visible (op2 during the CG), applying the skin (op19) / face
+// (op3) / slot remembered while the CG covered them. Slots not flagged stay hidden until a later op2 shows them.
+async function restoreExtras() {
+  if (!story || !story.actors || cur.cg) return;
+  for (const key of Object.keys(story.actors)) {
+    const slot = +key; const r = story.actors[key];
+    if (slot < 11 || !r || !r.shown) continue;
+    const a = await ensureExtra(slot);
+    if (!story || cur.cg) return;
+    if (!a) continue;
+    if (r.skin && a.skeleton.data.skins.some(k => k.name === r.skin)) { a.skeleton.setSkinByName(r.skin); a.skeleton.setSlotsToSetupPose(); a._fg = faceGroups(a.skeleton.data, a.skeleton.skin); }
+    a.exited = false; a.visible = true; a.alpha = 1; a.x = slotX(r.slotB != null ? r.slotB : 1); a.y = 0; a.scale = EXTRA_SCALE;
+    applyActorFaceOrDefault(a, r);
+  }
 }
 // The #storyfade cover, tweened for an op16 self-fade transition (fade to the colour, swap, fade back).
 const SCENE_FADE_MS = 1000;   // op16 self-fade each way, linear (Dumper measured ~1.0s out / ~1.0s in on 10341, no real hold)
@@ -2404,6 +2431,8 @@ async function sceneStep([scene, transition, color, camX, camY, camZ, roll, visi
   if (selfFade && !seeking) await sceneFade(hex, 1, SCENE_FADE_MS);   // cover to the fade colour (a showing line darkens under it)
   if (!story) return;
   if (show) {
+    if (story) { story.mainShown = false;   // ENTERING a CG hides the actors (Dumper, from all scripts + 10025 r1 video); a later op2 during the CG re-sets it, so showActor/restoreExtras restore the right state on return. Leaving a CG changes nothing.
+      for (const k in story.actors) if (+k >= 11) story.actors[k].shown = false; }   // same rule per extra slot (Dumper): the CG hides them; an op2 during the CG re-flags the ones that should come back
     $('dialog').hidden = true;   // a CG reveal shows no text box before its first line
     await loadScene(scene); if (!story) return; revealScene();
     if (selfFade && !seeking) story.fadeInPending = hex;   // reveal after the framing / setup steps run, so the scene appears already framed (see advance / runStep)
