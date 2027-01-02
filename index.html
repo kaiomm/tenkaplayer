@@ -1234,7 +1234,7 @@ const STORY_OPS = {
   29: ([ch, lo, hi]) => setEventClips(ch, lo, hi),                 // clips for the skeleton's SE_0N events
   2: a => actorPose(...a),                                         // VN sprite: [slot, motion preset, fade] - fade in/out, preset 6 = exit left
   3: ([slot, n]) => actorFace(slot, n),                            // VN sprite: set face Emo_<n>
-  17: a => actorMove(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[6] == null),   // VN sprite: move / scale; NO delay field = hold the script for the whole move (Dumper), else delay (0 = carry on)
+  17: a => actorMove(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[6] == null),   // VN sprite: move / scale; NO delay field = hold the script for the whole move (Dumper), else delay (0 = carry on). Slot 10 moves the main actor's own placement (op17 absolute, replaces the op2 b slot).
   18: ([slot, play, then]) => actorAction(slot, play, then),       // VN sprite: play action anim (1 = hit, N>=11 = Act_N) then settle into `then`
   19: ([slot, n]) => actorSkin(slot, n),                           // VN sprite: set the actor's skin to Lv<n> (she returns from a CG in a new outfit state) (Dumper)
   // op13 shake. type 1 (nod) / type 2 (head shake) are FIXED gestures: `c` is 0 in ~97% of their uses (corpus), so
@@ -1249,8 +1249,9 @@ const STORY_OPS = {
   // sleep(trail) (0 = none, skipped while seeking); the shake animation plays on its own meanwhile.
   13: ([slot, type, c, ms, trail]) => {   // shake: 1 = actor vertical, 2 = actor horizontal, 3 = per-actor jolt, 4 = continuous tremble (c>0 start, c=0 stop)
     if (type === 1) actorShake(slot, 'y', ms); else if (type === 2) actorShake(slot, 'x', ms);
-    else if (type === 3) actorJolt(slot, c > 0 ? c * .12 : 70, ms); else if (type === 4) actorTremble(slot, c > 0);
-    const pause = Math.max(0, trail || 0);   // trailing arg: the script blocks `trail` ms before the next step (Dumper) - the shake plays on its own meanwhile
+    else if (type === 3) actorJolt(slot, c > 0 ? c * .11 : 64, ms); else if (type === 4) actorTremble(slot, c > 0);
+    let pause = Math.max(0, trail || 0);   // trailing arg: the script blocks `pause` ms before the next step (Dumper) - the shake plays on its own meanwhile
+    if ((type === 1 || type === 2) && !pause) pause = 200;   // a nod / head-shake with no trailing arg still holds ~0.2s before the next line (Dumper; types 3/4 unchanged)
     return pause && !seeking ? sleep(pause) : undefined;
   },
   51: ([slot, space, x, y, z]) => { const s = fxSlot(slot); s.space = space; s.ox = x; s.oy = y; s.oz = z || 0; fxApply(s); },   // effect position (space + x,y,z); z!=0 sits in front of the scene plane
@@ -1359,25 +1360,45 @@ async function showActor() {
   cur.anim = data.findAnimation('AVG_Idle') ? 'AVG_Idle' : data.findAnimation('Idle') ? 'Idle' : data.animations[0].name;
   p.userView = view; view.zoom = 1; view.x = 0; view.y = 0; p.roll = 0;   // the VN actor is upright (op22 rolls only once a scene is shown)
   playAnim(cur.anim);   // via the player's setAnimation, so it measures currentViewport (else nothing draws)
-  actorFrame(cid0, slotStage(10));
+  const prev10 = story.actors[10];   // read the slot (b) op2 set while the scene covered the main, before actorFrame re-places
+  actorFrame(cid0, slotStage(10));   // fixed VN frame + place the main at its pose and the restored slot
   p.skeleton.color.a = (story.mainShown ? 1 : 0);   // hidden at the room's start (op2 fades it in); on a scene-return, restore the visibility op2 set while the scene covered it
   revealScene();            // the canvas stays on through the VN intro; per-skeleton alpha controls which actors show
-  story.actors[10] = { main: true, cid: cid0 };
+  story.actors[10] = { main: true, cid: cid0, slotB: prev10 && prev10.slotB };
 }
-// The VN shows the full figure (head to boots) over the room's backdrop, as in the game.
-const VN_FRAME = { cy: 40, height: 2950 };
-// op17 x/y and op2 slot positions are in the game's story canvas (UI_Avg, 1242 px wide, found by Dumper); scale to world units.
-const GAME_CANVAS_W = 1242, EXTRA_XY = VN_FRAME.height * GAME_FRAME.aspect / GAME_CANVAS_W, EXTRA_SCALE = 1;
+// The VN shows all actors in ONE fixed frame (UI_Avg, 1242 units wide, centred on 0), each at its own prefab pose
+// (index.json "pose" = [x, y, scaleX, scaleY]); the main is NOT normalised to a fixed height (Dumper, measured 10005 r2).
+const FRAME_W = 1242, FRAME_H = FRAME_W / GAME_FRAME.aspect;   // 1242 x ~2688, centred on (0,0)
+const VN_FRAME = { cy: 0 };
+// op17 x/y and op2 slot positions are in the game's story canvas (1242 wide); with the fixed frame these ARE world units.
+const EXTRA_XY = 1, EXTRA_SCALE = 1;
 const SLOT_X = { 0: 400, 1: 0, 2: -400 };   // op2 arg b -> slot: 0 = right, 1 = middle, 2 = left (UI_Avg GrpCharacter)
 const slotGameX = b => SLOT_X[b] != null ? SLOT_X[b] : 0;   // unknown/junk b -> middle
-const slotX = b => slotGameX(b) * EXTRA_XY;                 // in world units
+const slotX = b => slotGameX(b) * EXTRA_XY;                 // in world units (= game units now)
 const ENTER_MS = 900;   // op2 type 3/4 entrance slide duration; the script waits for it before the next step
+const EXIT_DIST = 1550, EXIT_MS = 1000;   // op2 type 5/6 exit: linear, ~1550 units over 1.0s from where she stands, the script WAITS (Dumper)
 function actorFrame(cid, idx) {
   const c = cid || cur.id;
-  const [px, py, sx, sy] = poseOf(c, vnStage(c, idx)), ax = Math.abs(sx) || 1, syy = sy || 1;
-  const h = VN_FRAME.height, w = h * GAME_FRAME.aspect;
-  player.fitBox = { x: (-w / 2 - px) / ax, y: (VN_FRAME.cy - h / 2 - py) / syy, width: w / ax, height: h / syy };
-  player.skeleton.scaleX = sx < 0 ? -1 : 1;
+  const [px, py, sx, sy] = poseOf(c, vnStage(c, idx));
+  player.fitBox = { x: -FRAME_W / 2, y: VN_FRAME.cy - FRAME_H / 2, width: FRAME_W, height: FRAME_H };   // fixed VN frame, centred (Dumper: all actors share one 1242-wide frame)
+  if (story) story.mainPose = { px: px || 0, py: py || 0, mag: Math.abs(sy) || 1, flip: sx < 0 };   // the main is a pose-placed actor like the extras, not folded into the camera
+  const r10 = story && story.actors && story.actors[10];
+  placeMain(r10 && r10.slotB != null ? r10.slotB : 1);
+}
+// The main is a pose-placed ACTOR like the extras: skeleton = prefab pose (mainPose) + placement (mainPlace: slot / op17 / move)
+// + a transient shake (mainShake). op17, exits, enters and op13 on slot 10 move the main's OWN x/y/scale, not the camera (Dumper).
+function applyMain() {
+  const sk = player && player.skeleton, mp = story && story.mainPose; if (!sk || !mp) return;
+  const pl = story.mainPlace || (story.mainPlace = { x: 0, y: 0, scale: 1 });
+  const sh = story.mainShake || { x: 0, y: 0 };
+  const s = pl.scale == null ? 1 : pl.scale;
+  sk.scaleX = (mp.flip ? -1 : 1) * mp.mag * s; sk.scaleY = mp.mag * s;
+  sk.x = mp.px + (pl.x || 0) + (sh.x || 0); sk.y = mp.py + (pl.y || 0) + (sh.y || 0);
+}
+function placeMain(b) {   // snap the main to slot b (resets any op17 move/scale), then render via applyMain
+  if (!story) return;
+  story.mainPlace = { x: slotX(b), y: 0, scale: 1 };
+  applyMain();
 }
 // Lazily build the extra actor for a slot (11, 12, ...) from its cast member's model. Cached in story.actors.
 async function ensureExtra(slot) {
@@ -1415,35 +1436,52 @@ async function ensureExtra(slot) {
 // 3 = enter from the right, 4 = enter from the left (slide in to slot b, no fade); 9 = on-screen effect of unknown meaning (left alone).
 // (type 7/8 durations + the wait, and the linear curve, measured by Dumper on 10025 r1 steps 21-30 / 10034.)
 function actorPose(slot, type, b) {
-  if (slot === 10 && story && type !== 9) story.mainShown = !(type === 2 || type === 8);   // remember the main actor's visibility even while a scene covers it (op2 is skipped below when cur.cg), so a scene-return can restore it
+  if (slot === 10 && story && type !== 9) {   // remember the main actor's visibility + slot even while a scene covers it (op2 is skipped below when cur.cg), so a scene-return can restore both
+    story.mainShown = !(type === 2 || type === 8);
+    if (story.mainShown && b != null) (story.actors[10] || (story.actors[10] = {})).slotB = b;
+  }
   if (slot >= 11 && story && type !== 9) {   // same for an extra: remember its intended visibility + slot while a CG covers it, so restoreExtras can bring back the flagged ones on return (Dumper)
     const r = story.actors[slot] || (story.actors[slot] = {});
     r.shown = !(type === 2 || type === 8 || type === 5 || type === 6);   // 2/8 hide, 5/6 exit; 1/7 show, 3/4 enter -> shown
     if (r.shown && b != null) r.slotB = b;   // remember the target slot of the show/enter
   }
   if (cur.cg) return;
-  if (slot === 10) {   // slot 10 is the camera: an exit pans the view so the actor leaves frame
+  if (slot === 10) {   // slot 10 is the main model; b places it left/middle/right (SLOT_X) on top of its prefab pose, like an extra; op17 / exits move the main's own placement (Dumper)
     if (type === 2) { fadeMain(0, 0); return; }                              // instant hide, not waited
     if (type === 8) return fadeMain(0, ACTOR_SLOW_MS);                        // slow hide (~1s), the script WAITS
+    const sk = player && player.skeleton, pl = story.mainPlace || (story.mainPlace = { x: 0, y: 0, scale: 1 });
+    if (type === 5 || type === 6) {                                          // exit: slide the main off-screen from where she stands (linear, ~1s, the script WAITS) (Dumper)
+      fadeMain(1, ACTOR_SHOW_MS);
+      return actorMove(10, pl.x + (type === 5 ? EXIT_DIST : -EXIT_DIST), pl.y, (pl.scale == null ? 1 : pl.scale) * 100, seeking ? 0 : EXIT_MS, 1, 0, true);
+    }
+    const nxp = slotX(b);                                                    // target placement x for slot b (applyMain adds the prefab pose x)
+    if (type === 3 || type === 4) {                                          // enter: slide in from the edge to slot b, no fade (3 = from the right, 4 = from the left)
+      placeMain(b);                                                           // pose scale + y + x at slot b
+      if (sk) sk.color.a = 1;
+      if (!seeking) { story.mainPlace.x = nxp + (type === 3 ? FRAME_W : -FRAME_W); applyMain(); }   // start one frame-width off the right (3) / left (4)
+      return mainSlideX(nxp, seeking ? 0 : ENTER_MS);                         // slide to slot b; the script waits for the whole slide (snaps when seeking)
+    }
+    if (sk) {                                                                // show / appear (1 / 7): place at slot b; fade up from 0 when it moves her from where she stands (op17 included, since mainPlace.x tracks it)
+      if (sk.color.a === 0 || Math.round(pl.x) !== Math.round(nxp)) sk.color.a = 0;
+      placeMain(b);
+    }
     const showP = fadeMain(1, type === 7 ? ACTOR_SLOW_MS : ACTOR_SHOW_MS);    // show: type 7 slow (~1s), else ~200ms
-    if (type === 5) actorMove(10, 2800, -view.y, view.zoom * 100, 500);        // exit right
-    else if (type === 6) actorMove(10, -2800, -view.y, view.zoom * 100, 500);  // exit left
     return type === 7 ? showP : undefined;                                   // type 7 is waited; type 1/other run on
   }
   const r = story.actors[slot], a = r && r.extra;
   if (type === 2) { if (a) tweenAlpha(a, 0, 0); return; }                     // instant hide, not waited
   if (type === 8) return a ? tweenAlpha(a, 0, ACTOR_SLOW_MS) : undefined;     // slow hide (~1s), WAITS
-  if (type === 5 || type === 6) {                                      // slide the actor off-screen (no fade), then hide
-    if (a) { a.exited = true; const w = VN_FRAME.height * GAME_FRAME.aspect, ms = 500;
-      actorMove(slot, a.x + (type === 5 ? w : -w), a.y, a.scale * 100, ms);
-      if (seeking) a.visible = false;                                  // snap during a debug rewind-replay
-      else { a._at = (a._at || 0) + 1; const token = a._at; setTimeout(() => { if (token === a._at) a.visible = false; }, ms); } }
+  if (type === 5 || type === 6) {                                      // slide the actor off-screen (no fade), linear, the script WAITS ~1s, then hide (Dumper)
+    if (a) { a.exited = true;
+      const done = actorMove(slot, a.x + (type === 5 ? EXIT_DIST : -EXIT_DIST), a.y, a.scale * 100, seeking ? 0 : EXIT_MS, 1, 0, true);
+      if (seeking) a.visible = false; else done.then(() => { if (a.exited) a.visible = false; });
+      return done; }
     return;
   }
   if (type === 3 || type === 4) {                                      // enter: slide in to slot b, no fade (3 = from the right, 4 = from the left)
     return ensureExtra(slot).then(x => {
       if (!x || !story || cur.cg) return;
-      const w = VN_FRAME.height * GAME_FRAME.aspect;
+      const w = FRAME_W;
       x.exited = false; x.alpha = 1; x.visible = true; x.y = 0; x.scale = EXTRA_SCALE;   // appears without fading
       if (!seeking) x.x = slotX(b) + (type === 3 ? w : -w);           // start off the right (3) / left (4) edge
       return actorMove(slot, slotGameX(b), 0, EXTRA_SCALE * 100, seeking ? 0 : ENTER_MS, 0, 0, true);   // slide to slot b; the script waits for the whole slide (snaps when seeking)
@@ -1452,13 +1490,27 @@ function actorPose(slot, type, b) {
   if (type === 9) return;   // an actor already on screen; op2 type 9's effect is unknown - leave it be
   return ensureExtra(slot).then(x => {   // show / appear: fade in at slot b
     if (!x || !story || cur.cg) return;
-    x._mt = (x._mt || 0) + 1; x.x = slotX(b); x.y = 0; x.scale = EXTRA_SCALE; x.exited = false;
-    if (!x.visible) x.alpha = 0;   // re-appearing from off-screen/hidden: fade up from nothing (an exit leaves alpha at 1)
+    const nx = slotX(b);
+    x._mt = (x._mt || 0) + 1;
+    if (!x.visible || Math.round(x.x) !== Math.round(nx)) x.alpha = 0;   // hidden, or a show that MOVES her to a different spot than where she stands (op17 included): fade up from 0 at the new position, no slide (Dumper); a same-position re-show keeps its alpha
+    x.x = nx; x.y = 0; x.scale = EXTRA_SCALE; x.exited = false;
     const showP = tweenAlpha(x, 1, type === 7 ? ACTOR_SLOW_MS : ACTOR_SHOW_MS);   // type 7 = slow show (~1s, waited), else ~200ms
     if (type === 7) return showP;   // type 7 is waited
   });
 }
-let fadeTokenMain = 0;
+let fadeTokenMain = 0, slideTokenMain = 0;
+function mainSlideX(toPlaceX, ms) {   // slide the main's placement x for an op2 enter (3/4); linear, no fade. ms 0/undefined = instant. Returns a promise the script awaits.
+  const pl = story && (story.mainPlace || (story.mainPlace = { x: 0, y: 0, scale: 1 })); if (!pl) return Promise.resolve();
+  slideTokenMain++; const token = slideTokenMain;
+  if (seeking || !ms) { pl.x = toPlaceX; applyMain(); return Promise.resolve(); }
+  const t0 = performance.now(), from = pl.x;
+  return new Promise(res => {
+    const tick = now => { if (token !== slideTokenMain || !story) return res();
+      const t = Math.min(1, (now - t0) / ms); pl.x = from + (toPlaceX - from) * t; applyMain();
+      if (t < 1) requestAnimationFrame(tick); else res(); };
+    requestAnimationFrame(tick);
+  });
+}
 const ACTOR_SHOW_MS = 200;    // op2 type 1 (and 5/6) show: linear, ~200ms (Dumper, re-measured on 10025 r1 - was 220ms OutQuad)
 const ACTOR_SLOW_MS = 1000;   // op2 type 7 slow show / type 8 slow hide: linear ~1s, and the script WAITS for both (Dumper, 10025 r1 steps 21-30)
 function fadeMain(to, ms) {   // fade the main model via its own skeleton alpha, LINEAR (Dumper: the game's skeleton alpha is linear); ms 0/undefined = instant. Returns a promise that resolves when the fade ends, so a caller can await it.
@@ -1582,14 +1634,15 @@ function actorMove(slot, x, y, scale, ms, ease_, delay_, blockFull) {
     if (blockFull) await done;
     else if (delay_ && !seeking) await new Promise(r => setTimeout(r, delay_));
   };
-  if (slot === 10) {
-    const to = { zoom: (scale || 100) / 100, x: -(x || 0), y: -(y || 0) };
+  if (slot === 10) {   // the main is an actor: op17 / exit / enter move its own placement (x, y, scale) absolutely, not the camera (Dumper)
+    const to = { x: (x || 0) * EXTRA_XY, y: (y || 0) * EXTRA_XY, scale: (scale || 100) / 100 };
     const run = () => {
       actorToken++;
-      if (!ms || seeking) { view.zoom = to.zoom; view.x = to.x; view.y = to.y; return Promise.resolve(); }
-      const token = actorToken, from = { zoom: view.zoom, x: view.x, y: view.y };
+      const pl = story.mainPlace || (story.mainPlace = { x: 0, y: 0, scale: 1 });
+      if (!ms || seeking) { pl.x = to.x; pl.y = to.y; pl.scale = to.scale; applyMain(); return Promise.resolve(); }
+      const token = actorToken, from = { x: pl.x, y: pl.y, scale: pl.scale == null ? 1 : pl.scale };
       return ease(() => token !== actorToken || !story || cur.cg, ms, e => {
-        view.zoom = from.zoom + (to.zoom - from.zoom) * e; view.x = from.x + (to.x - from.x) * e; view.y = from.y + (to.y - from.y) * e;
+        pl.x = from.x + (to.x - from.x) * e; pl.y = from.y + (to.y - from.y) * e; pl.scale = from.scale + (to.scale - from.scale) * e; applyMain();
       });
     };
     return serialize(() => viewMoving, v => viewMoving = v, run);
@@ -1746,26 +1799,27 @@ function screenShake(ampPx, ms) {
   };
   requestAnimationFrame(tick);
 }
-// Shake of one actor only, along one axis ('x' horizontal, 'y' vertical). The main (slot 10) is jittered
-// through the camera (view.x/view.y), so it moves against the static DOM backdrop; an extra is jittered on
-// its own world x/y. The game's curve (Com_HotTweenCurve in the UI_Avg prefab, found by Dumper2) is one full
-// swing of ~= -sin(2*pi*t): 0 -> -1 (at .25) -> +1 (at .75) -> 0, negative side first. Amplitude is in code
-// (not in the asset), so A is our own value.
+// Shake of one actor only, along one axis ('x' horizontal, 'y' vertical). The main (slot 10) jitters its OWN
+// skeleton (story.mainShake, added in applyMain), like an extra jitters its world x/y - not the camera (Dumper).
+// The game's curve (Com_HotTweenCurve in the UI_Avg prefab, found by Dumper2) is one full swing of
+// ~= -sin(2*pi*t): 0 -> -1 (at .25) -> +1 (at .75) -> 0, negative side first. Amplitude is in code, so A is ours.
 let viewShakeToken = 0;
 function actorShake(slot, axis, ms) {
   if (seeking) return;   // a shake leaves no lasting state - skip during a debug rewind-replay
-  const A = 120, dur = Math.max(200, ms || 300), t0 = performance.now();   // ~world units (a sizeable swing)
   const main = slot === 10;
-  const target = main ? view : (story.actors[slot] && story.actors[slot].extra);
+  const A = main ? 109 : 103, dur = Math.max(200, ms || 300), t0 = performance.now();   // world units (= story units); main kept at its prior on-screen swing, extra ~103 (Dumper)
+  const target = main ? (story.mainShake || (story.mainShake = { x: 0, y: 0 })) : (story.actors[slot] && story.actors[slot].extra);
   if (!target) return;
   const base = target[axis] || 0;
   const token = main ? ++viewShakeToken : (target._sk = (target._sk || 0) + 1);
   const live = () => main ? token === viewShakeToken : token === target._sk;
+  const sgn = axis === 'y' ? 1 : -1;   // y: UP first (base + A*sin, since larger y is higher on screen); x: LEFT first (base - A*sin). Matches the game for main and extras (Dumper)
   const tick = now => {
     if (!live()) return;
     const t = (now - t0) / dur;
-    if (t >= 1) { target[axis] = base; return; }
-    target[axis] = base - A * Math.sin(t * 2 * Math.PI);   // one swing, negative first (the game's curve)
+    if (t >= 1) { target[axis] = base; if (main) applyMain(); return; }
+    target[axis] = base + sgn * A * Math.sin(t * 2 * Math.PI);   // one swing (the game's curve)
+    if (main) applyMain();
     requestAnimationFrame(tick);
   };
   requestAnimationFrame(tick);
@@ -1779,19 +1833,20 @@ function actorShake(slot, axis, ms) {
 function actorJolt(slot, amp, ms) {
   if (seeking) return;   // a shake leaves no lasting state - skip during a debug rewind-replay
   const main = slot === 10;
-  const target = main ? view : (story.actors[slot] && story.actors[slot].extra);
+  const target = main ? (story.mainShake || (story.mainShake = { x: 0, y: 0 })) : (story.actors[slot] && story.actors[slot].extra);
   if (!target) return;
-  const A = Math.max(20, amp || 70), dur = Math.max(120, ms || 300), t0 = performance.now();
+  const A = Math.max(18, amp || 64), dur = Math.max(120, ms || 300), t0 = performance.now();
   const bx = target.x || 0, by = target.y || 0;
   const token = main ? ++viewShakeToken : (target._sk = (target._sk || 0) + 1);
   const live = () => main ? token === viewShakeToken : token === target._sk;
   const tick = now => {
     if (!live()) return;
     const t = (now - t0) / dur;
-    if (t >= 1) { target.x = bx; target.y = by; return; }
+    if (t >= 1) { target.x = bx; target.y = by; if (main) applyMain(); return; }
     const d = A * (1 - t);
     target.x = bx + (Math.random() * 2 - 1) * d;
     target.y = by + (Math.random() * 2 - 1) * d;
+    if (main) applyMain();
     requestAnimationFrame(tick);
   };
   requestAnimationFrame(tick);
@@ -1803,28 +1858,31 @@ let trembleToken = 0;
 function actorTremble(slot, on) {
   if (seeking) return;   // continuous effect - skip during a debug rewind-replay
   const main = slot === 10;
-  const target = main ? view : (story.actors[slot] && story.actors[slot].extra);
+  const target = main ? (story.mainShake || (story.mainShake = { x: 0, y: 0 })) : (story.actors[slot] && story.actors[slot].extra);
   if (!target) return;
   if (!on) {   // stop: end the loop and settle back to rest
     trembleToken++;
-    if (target._trRest) { target.x = target._trRest.x; target.y = target._trRest.y; target._trRest = null; }
+    if (target._trRest) { target.x = target._trRest.x; target.y = target._trRest.y; target._trRest = null; if (main) applyMain(); }
     return;
   }
   if (target._trRest) return;   // already trembling - keep the running loop and its rest point
   target._trRest = { x: target.x, y: target.y };
-  trembleToken++; const token = trembleToken, rest = target._trRest, t0 = performance.now(), A = 55;
+  trembleToken++; const token = trembleToken, rest = target._trRest, t0 = performance.now(), A = 50;
   const tick = now => {
     if (token !== trembleToken || seeking || !story) return;
     const e = (now - t0) / 1000;
     target.x = rest.x + A * Math.sin(e * 57);            // ~9 Hz
     target.y = rest.y + A * Math.sin(e * 71 + 1.3);      // ~11 Hz, offset phase -> all directions
+    if (main) applyMain();
     requestAnimationFrame(tick);
   };
   requestAnimationFrame(tick);
 }
-function stopTremble() {   // kill any running tremble (main or extra) and settle the camera back
+function stopTremble() {   // kill any running main tremble and settle the main back to rest
   trembleToken++;
-  if (view._trRest) { view.x = view._trRest.x; view.y = view._trRest.y; view._trRest = null; }
+  if (story && story.mainShake && (story.mainShake.x || story.mainShake.y || story.mainShake._trRest)) {
+    story.mainShake.x = 0; story.mainShake.y = 0; story.mainShake._trRest = null; applyMain();
+  }
 }
 
 // op12 whole-screen cover (picture, name, text, buttons, menu icon alike). Colour is red-first (low byte = R; so
@@ -2471,6 +2529,7 @@ function exitStory() {
   if (window.TKFX) TKFX.clear();                     // drop any particle effects (op51-55)
   cur.face = {};   // the VN intro's op3 set faces on the shared face groups; clear them so the outfit viewer re-derives its default expression
   $('player').style.transition = 'none'; $('player').style.filter = 'none'; $('player').style.opacity = '1';
+  if (player && player.skeleton) { const sk = player.skeleton; sk.x = 0; sk.y = 0; sk.scaleX = 1; sk.scaleY = 1; }   // drop the VN pose/slot transform so the outfit viewer frames the model as before
   dimTint(player && player.skeleton, true);   // relight the main model for the normal outfit viewer
   document.body.classList.remove('story-playing');
   $('dialog').hidden = true;

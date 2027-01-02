@@ -2924,8 +2924,8 @@ class Player {
         a.animationState.update(delta);
         a.animationState.apply(a.skeleton);
         if (this.afterExtra) this.afterExtra(a);   // the page may set the actor's face/layers after the animation
-        const ps = a.poseScale == null ? 1 : a.poseScale;   // the character's own prefab scale + offset (set by the page): keeps a differently-scaled extra at the right size AND vertical position
-        a.skeleton.x = a.x + (a.poseX || 0) * ps * (a.flip ? -1 : 1); a.skeleton.y = a.y + (a.poseY || 0) * ps;
+        const ps = a.poseScale == null ? 1 : a.poseScale;   // the character's own prefab scale (keeps a differently-scaled extra at the right size). The pose OFFSET is applied RAW (not * ps), so the same character stands at the same height as main or extra (Dumper, matches the main's raw offset).
+        a.skeleton.x = a.x + (a.poseX || 0) * (a.flip ? -1 : 1); a.skeleton.y = a.y + (a.poseY || 0);
         a.skeleton.scaleX = a.scale * ps * (a.flip ? -1 : 1); a.skeleton.scaleY = a.scale * ps;
         a.skeleton.color.a = a.alpha == null ? 1 : a.alpha;
         a.skeleton.updateWorldTransform();
