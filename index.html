@@ -1666,16 +1666,23 @@ function actorAction(slot, play, then) {
   const actClip = (data, n) => n >= 11 ? data.findAnimation('Act_' + n)                 // Act_11, Act_12, ...
                  : (n === 1 || n === 2 || n === 7) ? (data.findAnimation('AVG_Hit') || data.findAnimation('Hit'))
                  : null;   // 0 (and anything unmapped) has no transient clip
-  const go = a => {
-    if (!a || !story || cur.cg) return;
-    const data = a.skeleton.data;
+  const setAnim = (animState, data) => {
     const idle = data.findAnimation('AVG_Idle') || data.findAnimation('Idle') || data.animations[0];
     const settle = (then >= 11 ? actClip(data, then) : null) || idle;   // then 0-3 (or a missing clip) -> idle
     const act = actClip(data, play) || idle;
-    if (seeking || play === 0) a.animationState.setAnimationWith(0, settle, true);   // no transient: just hold the settle anim
-    else { a.animationState.setAnimationWith(0, act, false); a.animationState.addAnimationWith(0, settle, true, 0); }
-    const rr = story.actors[slot];
-    applyActorFaceOrDefault(a, rr);   // keep the expression on top of the new body anim (default if none set yet)
+    if (seeking || play === 0) animState.setAnimationWith(0, settle, true);   // no transient: just hold the settle anim
+    else { animState.setAnimationWith(0, act, false); animState.addAnimationWith(0, settle, true, 0); }
+  };
+  if (slot === 10) {   // the main actor IS the player (there is no extra object); run the action on player.skeleton, reapply the main's face (Dumper: op18 on slot 10 was animating a hidden duplicate)
+    const sk = player && player.skeleton; if (!sk || !story) return;
+    setAnim(player.animationState, sk.data);
+    applyGroups();   // keep the main's current expression on top of the new body anim
+    return;
+  }
+  const go = a => {
+    if (!a || !story || cur.cg) return;
+    setAnim(a.animationState, a.skeleton.data);
+    applyActorFaceOrDefault(a, story.actors[slot]);   // keep the extra's expression on top of the new body anim (default if none set yet)
   };
   const r = story.actors[slot], a = r && r.extra;
   if (a) go(a); else ensureExtra(slot).then(go);
